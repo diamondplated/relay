@@ -57,7 +57,9 @@ The details, and what no app can protect against, are in [SECURITY.md](SECURITY.
 ![Pairing](docs/screens/pairing.png)
 
 1. Open Relay and choose **Sign in with Google**. Google's own sign-in page opens inside
-   the window; use the account Google Messages uses on your phone.
+   the window; use the account Google Messages uses on your phone. macOS lets only web
+   browsers use passkeys, so Relay tells Google passkeys aren't available and Google
+   offers a tap on your phone or your password instead.
 2. Relay shows an emoji. Google Messages on your phone asks which one; tap it.
 
 If pairing fails after you've signed in, **Try Again** goes straight back to the emoji

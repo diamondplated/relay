@@ -64,7 +64,7 @@ struct GoogleSignInStep: View {
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
-            Text("Sign in with the Google account Google Messages uses on your phone.")
+            Text("Sign in with the Google account Google Messages uses on your phone. Passkeys only work in web browsers, so Google will offer a tap on your phone or your password instead.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -127,6 +127,13 @@ struct GoogleSignInWebView: NSViewRepresentable {
     // is Safari's engine, so present Safari's full user agent.
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    private static let noPasskeys = """
+        (() => {
+          const refuse = () => Promise.reject(new DOMException("Passkeys aren't available here.", "NotSupportedError"));
+          try { Object.defineProperty(window, "PublicKeyCredential", { value: undefined, configurable: false }); } catch (e) {}
+          try { if (navigator.credentials) { navigator.credentials.get = refuse; navigator.credentials.create = refuse; } } catch (e) {}
+        })();
+        """
     private static let start = URL(string:
         "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmessages.google.com%2Fweb%2Fconversations")!
 
@@ -138,6 +145,12 @@ struct GoogleSignInWebView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = SignInSession.store
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        // macOS lets only web browsers use passkeys in a web view, so a passkey
+        // prompt here fails and leaves Google's page stuck. Telling the page
+        // passkeys aren't available makes Google offer a tap on the phone or
+        // the password instead.
+        config.userContentController.addUserScript(WKUserScript(
+            source: Self.noPasskeys, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = Self.userAgent
         webView.navigationDelegate = context.coordinator
