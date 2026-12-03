@@ -116,6 +116,15 @@ public final class RelayModel {
     private var connection: HelperConnection?
     private var eventTask: Task<Void, Never>?
     private var restartAttempts = 0
+    /// Bumped by every launch, so a relaunch scheduled for an older helper
+    /// can't replace a newer one.
+    private var helperGeneration = 0
+    /// Counts QR attempts, so a late check on an old one does nothing.
+    private var qrAttempt = 0
+    /// How long Relay waits for the first code before deciding the helper is
+    /// stuck. Longer than the helper's own request timeouts, so a real network
+    /// failure reports itself first.
+    var qrDeadline: Duration = .seconds(35)
     private var launchedAt = Date()
     private var seenMessageIDs = Set<String>()
     /// Participants whose picture was asked for (answered or not), and those
@@ -153,7 +162,9 @@ public final class RelayModel {
         connection = nil
     }
 
-    private func launchHelper() {
+    @discardableResult
+    private func launchHelper() -> Task<Bool, Never>? {
+        helperGeneration += 1
         let session: String?
         do {
             session = try store.load()
@@ -167,7 +178,7 @@ public final class RelayModel {
         } catch {
             lastError = "Relay couldn't start its connection engine: \(error.localizedDescription)"
             phase = .signedOut
-            return
+            return nil
         }
         self.connection = connection
         eventTask?.cancel()
@@ -176,18 +187,24 @@ public final class RelayModel {
             for await event in connection.events {
                 self?.handle(event)
             }
-            self?.helperEnded()
+            // A connection replaced on purpose ends quietly.
+            if !Task.isCancelled { self?.helperEnded() }
         }
-        Task {
+        return Task {
             do {
                 struct Start: Encodable { var session: String?; var debug: Bool }
                 struct Started: Decodable { var state: String }
                 let started = try await connection.request("start", params: Start(session: session, debug: false), as: Started.self)
-                phase = started.state == "unpaired" ? .signedOut : .connecting
+                // A fresh helper started mid-QR keeps the QR screen up.
+                if case .scanning = phase, started.state == "unpaired" {} else {
+                    phase = started.state == "unpaired" ? .signedOut : .connecting
+                }
                 restartAttempts = 0
+                return true
             } catch {
                 lastError = error.localizedDescription
                 phase = session == nil ? .signedOut : .connecting
+                return false
             }
         }
     }
@@ -202,9 +219,10 @@ public final class RelayModel {
             return
         }
         let delay = Double(1 << min(restartAttempts, 5))
+        let generation = helperGeneration
         Task {
             try? await Task.sleep(for: .seconds(delay))
-            if !stopping { launchHelper() }
+            if !stopping, generation == helperGeneration { launchHelper() }
         }
     }
 
@@ -347,18 +365,53 @@ public final class RelayModel {
     /// QR-code pairing: no Google sign-in. The phone scans the code Relay shows,
     /// and Relay keeps only the pairing with the phone, never Google's login.
     public func pairWithQR() async {
+        await pairWithQR(retry: true)
+    }
+
+    private func pairWithQR(retry: Bool) async {
         pairingError = nil
         lastError = nil
         phase = .scanning(code: nil)
+        qrAttempt += 1
+        let attempt = qrAttempt
         do {
             try await helper().call("pair.qr")
         } catch {
             pairingError = error.localizedDescription
             phase = .signedOut
+            return
+        }
+        // A helper that accepted the request but never sends a code is stuck:
+        // the spinner would turn forever. Start a fresh helper and ask once more.
+        try? await Task.sleep(for: qrDeadline)
+        guard attempt == qrAttempt, case .scanning(code: nil) = phase else { return }
+        let started = await restartHelper()
+        guard attempt == qrAttempt else { return }
+        guard started else {
+            // The fresh helper didn't start; its own error says why.
+            pairingError = lastError ?? "Relay's connection engine didn't start. Try again."
+            phase = .signedOut
+            return
+        }
+        if retry {
+            await pairWithQR(retry: false)
+        } else {
+            pairingError = "Google didn't send a pairing code. Check that this Mac is online, then try again."
+            phase = .signedOut
         }
     }
 
+    /// Replaces the helper with a fresh one and waits until it has started.
+    private func restartHelper() async -> Bool {
+        eventTask?.cancel()
+        eventTask = nil
+        await connection?.close()
+        connection = nil
+        return await launchHelper()?.value ?? false
+    }
+
     public func cancelPairing() async {
+        qrAttempt += 1
         try? await connection?.call("pair.cancel")
         phase = .signedOut
     }
