@@ -229,3 +229,68 @@ private final class FakeTransport: LineTransport, @unchecked Sendable {
         #expect(Date().timeIntervalSince(start) < 20)
     }
 }
+
+/// A helper that answers every request; `sendsCodes` decides whether pair.qr
+/// is followed by a code, or by nothing, as a stuck helper would do.
+private final class ScriptedHelper: LineTransport, @unchecked Sendable {
+    let lines: AsyncStream<Data>
+    private let continuation: AsyncStream<Data>.Continuation
+    private let sendsCodes: Bool
+
+    init(sendsCodes: Bool) {
+        self.sendsCodes = sendsCodes
+        var continuation: AsyncStream<Data>.Continuation!
+        lines = AsyncStream { continuation = $0 }
+        self.continuation = continuation
+    }
+
+    func send(_ line: Data) throws {
+        guard let frame = try JSONSerialization.jsonObject(with: line) as? [String: Any],
+              let id = frame["id"] as? Int, let method = frame["method"] as? String else { return }
+        let result = method == "start" ? #"{"state":"unpaired"}"# : "{}"
+        continuation.yield(Data(#"{"id":\#(id),"result":\#(result)}"#.utf8))
+        if method == "pair.qr", sendsCodes {
+            continuation.yield(Data(#"{"event":"pair.qr","data":{"url":"https://example.invalid/code"}}"#.utf8))
+        }
+    }
+
+    func close() { continuation.finish() }
+}
+
+@Suite @MainActor struct QRPairingTests {
+    private func waitForStart(_ model: RelayModel) async throws {
+        for _ in 0..<200 where model.phase != .signedOut {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test func aStuckHelperIsReplacedAndTheCodeArrives() async throws {
+        var made = 0
+        let model = RelayModel(store: MemorySessionStore()) {
+            made += 1
+            return ScriptedHelper(sendsCodes: made > 1)
+        }
+        model.qrDeadline = .milliseconds(200)
+        model.start()
+        try await waitForStart(model)
+        await model.pairWithQR()
+        #expect(made == 2)
+        #expect(model.phase == .scanning(code: "https://example.invalid/code"))
+        #expect(model.pairingError == nil)
+    }
+
+    @Test func twoStuckHelpersEndInAnError() async throws {
+        var made = 0
+        let model = RelayModel(store: MemorySessionStore()) {
+            made += 1
+            return ScriptedHelper(sendsCodes: false)
+        }
+        model.qrDeadline = .milliseconds(200)
+        model.start()
+        try await waitForStart(model)
+        await model.pairWithQR()
+        #expect(made == 3)
+        #expect(model.phase == .signedOut)
+        #expect(model.pairingError?.contains("pairing code") == true)
+    }
+}
