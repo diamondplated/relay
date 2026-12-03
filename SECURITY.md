@@ -48,14 +48,18 @@ by Google Messages' own web protocol.
   for them in Settings. Banners are drawn by macOS, not by Relay, so the screen-capture
   setting below doesn't cover them.
 - **A QR pairing never holds Google cookies.** If Google rejects it, Relay asks for a new
-  QR code rather than a Google sign-in.
+  QR code rather than a Google sign-in. (Google has removed QR pairing in the US.)
 - **Screen capture.** Relay asks macOS to leave its windows out of screenshots,
   recordings and screen sharing (`NSWindow.sharingType = .none`). Most tools honour it,
   but macOS doesn't guarantee that every capture method will.
-- **Pairing.** QR pairing is the default. It never asks for your Google password and
-  stores no Google cookies. The fallback, Google sign-in, runs in a private web view that
-  keeps nothing on disk, whose frames can load only Google pages over HTTPS. Its
-  cookies go into the sealed Keychain item and nowhere else.
+- **Pairing.** Google sign-in is the default, because Google no longer offers QR pairing
+  in the US. It runs in a private web view that keeps nothing on disk and whose frames can
+  load only Google pages over HTTPS. Its cookies go into the sealed Keychain item and
+  nowhere else. Until the phone is paired, the web view's in-memory cookie jar is kept so
+  a failed attempt (a timeout, the wrong emoji) can be retried without typing the password
+  again. It is emptied once pairing succeeds, when you go back or switch to QR, and after a
+  failure a retry can't fix, such as the wrong account. It never outlives Relay. QR pairing, where Google still offers it, never asks
+  for your Google password and stores no Google cookies.
 
 ## Limits
 
