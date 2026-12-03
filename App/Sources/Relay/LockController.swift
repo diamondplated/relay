@@ -26,7 +26,11 @@ final class LockController {
         UserDefaults.standard.object(forKey: Preferences.lockWhenAway) as? Bool ?? true
     }
 
-    var canLock: Bool { requireUnlock && !isLocked && !demo }
+    /// Whether a phone is paired. With nothing paired there is nothing behind
+    /// the lock, so Relay doesn't ask for Touch ID until there is.
+    @ObservationIgnored var hasAccount: () -> Bool = { true }
+
+    var canLock: Bool { requireUnlock && !isLocked && !demo && hasAccount() }
 
     func disableForDemo() {
         demo = true
@@ -35,7 +39,7 @@ final class LockController {
 
     func start() {
         guard !demo else { return }
-        if requireUnlock {
+        if requireUnlock && hasAccount() {
             isLocked = true
             unlock()
         }
@@ -59,7 +63,7 @@ final class LockController {
     }
 
     func lock() {
-        guard requireUnlock, !demo else { return }
+        guard requireUnlock, !demo, hasAccount() else { return }
         isLocked = true
         failure = nil
     }
