@@ -1,0 +1,7 @@
+dist/
+.build/
+App/.build/
+.signing-identity
+*.o
+helper/helper
+build/
