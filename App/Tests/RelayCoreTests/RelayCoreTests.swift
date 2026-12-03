@@ -294,3 +294,14 @@ private final class ScriptedHelper: LineTransport, @unchecked Sendable {
         #expect(model.pairingError?.contains("pairing code") == true)
     }
 }
+
+@Suite struct SignInRetryTests {
+    @Test func onlyPassingFailuresKeepTheSignIn() {
+        for code in ["incorrect_emoji", "pairing_cancelled", "pairing_timeout", "phone_not_responding"] {
+            #expect(RelayModel.retryKeepsSignIn(code: code), "\(code)")
+        }
+        for code in ["no_phone_found", "auth_expired", "pairing_failed", "internal", nil] as [String?] {
+            #expect(!RelayModel.retryKeepsSignIn(code: code), "\(code ?? "nil")")
+        }
+    }
+}

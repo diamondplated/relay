@@ -2,12 +2,12 @@ import CoreImage.CIFilterBuiltins
 import RelayCore
 import SwiftUI
 
-/// First run and after signing out: what Relay is, then a QR code for the
-/// phone to scan. Google sign-in with an emoji confirmation stays as the way
-/// in for accounts where Google no longer offers the code.
+/// First run and after signing out: what Relay is, then Google's sign-in
+/// inside the window, then the emoji to tap on the phone. A QR code stays as
+/// the way in where Google still offers one.
 struct WelcomeView: View {
     @Environment(RelayModel.self) private var model
-    @State private var showingSignIn = false
+    @State private var signingIn = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,30 +19,49 @@ struct WelcomeView: View {
                     } onUseGoogle: {
                         Task {
                             await model.cancelPairing()
-                            showingSignIn = true
+                            signingIn = true
                         }
                     }
+                    .frame(maxWidth: 420)
                 } else if case .pairing(let emoji) = model.phase {
                     PairingStep(emoji: emoji) {
+                        SignInSession.reset()
                         Task { await model.cancelPairing() }
                     }
+                    .frame(maxWidth: 420)
+                } else if signingIn {
+                    GoogleSignInStep { cookies in
+                        signingIn = false
+                        Task { await model.pair(cookies: cookies) }
+                    } onBack: {
+                        SignInSession.reset()
+                        signingIn = false
+                    }
+                    .transition(.opacity)
                 } else {
                     intro
+                        .frame(maxWidth: 420)
                 }
             }
-            .frame(maxWidth: 420)
             Spacer(minLength: Theme.gutter)
             footer
         }
         .padding(Theme.gutter * 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.background)
-        .sheet(isPresented: $showingSignIn) {
-            GoogleSignInSheet { cookies in
-                showingSignIn = false
-                Task { await model.pair(cookies: cookies) }
-            } onCancel: {
-                showingSignIn = false
+        .animation(.smooth(duration: 0.3), value: signingIn)
+        .onChange(of: model.phase) { _, phase in
+            switch phase {
+            case .pairing:
+                signingIn = false
+            case .scanning:
+                // QR pairing holds no Google sign-in, so none is kept beside it.
+                SignInSession.reset()
+            case .signedOut where !model.retryKeepsSignIn:
+                // Wrong account or a rejected sign-in: the next try starts fresh.
+                SignInSession.reset()
+            default:
+                break
             }
         }
     }
@@ -60,10 +79,10 @@ struct WelcomeView: View {
                 .padding(.top, Theme.unit)
 
             VStack(alignment: .leading, spacing: Theme.gutter) {
-                StepRow(number: 1, title: "Open Google Messages on your phone",
-                        detail: "Tap your profile picture, then Device pairing.")
-                StepRow(number: 2, title: "Scan the code Relay shows",
-                        detail: "No Google password is typed here, and none is kept.")
+                StepRow(number: 1, title: "Sign in to Google",
+                        detail: "With the account Google Messages uses on your phone.")
+                StepRow(number: 2, title: "Tap the matching emoji on your phone",
+                        detail: "Google Messages asks which emoji Relay is showing.")
             }
             .padding(.vertical, Theme.gutter * 2)
 
@@ -76,17 +95,18 @@ struct WelcomeView: View {
             }
 
             Button {
-                Task { await model.pairWithQR() }
+                signingIn = true
             } label: {
-                Label("Show QR Code", systemImage: "qrcode")
+                Label(model.pairingError == nil ? "Sign in with Google" : "Try Again",
+                      systemImage: model.pairingError == nil ? "person.crop.circle" : "arrow.clockwise")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.extraLarge)
             .keyboardShortcut(.defaultAction)
 
-            Button("Your phone has no QR scanner? Sign in with Google instead") {
-                showingSignIn = true
+            Button("Pair with a QR code instead") {
+                Task { await model.pairWithQR() }
             }
             .buttonStyle(.link)
             .font(.callout)
@@ -224,8 +244,8 @@ private struct PairingStep: View {
             Text(emoji == nil ? "Finding your phone…" : "Tap this emoji on your phone")
                 .font(.title2.weight(.semibold))
             Text(emoji == nil
-                 ? "Keep your phone unlocked with Google Messages open."
-                 : "Google Messages on your phone is asking which emoji you see here.")
+                 ? "Keep your phone unlocked. Google Messages will ask you to confirm."
+                 : "Google Messages on your phone shows a few emoji. Tap the one that matches.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.top, Theme.unit + 2)

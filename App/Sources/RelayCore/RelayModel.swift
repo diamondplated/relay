@@ -57,6 +57,14 @@ public final class RelayModel {
     /// Google rejected the saved sign-in. The pairing is intact; signing in again fixes it.
     public private(set) var needsGoogleSignIn = false
     public private(set) var pairingError: String?
+    /// True after a Google pairing failed in a way a retry with the same
+    /// sign-in can fix (the phone timed out, the wrong emoji was tapped).
+    /// Otherwise (wrong account, sign-in rejected) the sign-in should be dropped.
+    public private(set) var retryKeepsSignIn = false
+
+    nonisolated static func retryKeepsSignIn(code: String?) -> Bool {
+        ["incorrect_emoji", "pairing_cancelled", "pairing_timeout", "phone_not_responding"].contains(code ?? "")
+    }
     public private(set) var lastError: String?
 
     public private(set) var conversations: [String: Conversation] = [:]
@@ -301,6 +309,7 @@ public final class RelayModel {
                 pairingError = payload?.message ?? "Pairing didn't finish. Try again."
             } else {
                 pairingError = Self.pairingMessage(code: payload?.code, fallback: payload?.message)
+                retryKeepsSignIn = Self.retryKeepsSignIn(code: payload?.code)
             }
             phase = .signedOut
 
@@ -352,12 +361,15 @@ public final class RelayModel {
     /// to the helper and start the emoji confirmation.
     public func pair(cookies: [String: String]) async {
         pairingError = nil
+        retryKeepsSignIn = false
         phase = .pairing(emoji: nil)
         struct Params: Encodable { var cookies: [String: String] }
         do {
             try await helper().call("pair.google", params: Params(cookies: cookies), timeout: .seconds(30))
         } catch {
-            pairingError = Self.pairingMessage(code: (error as? HelperError)?.code, fallback: error.localizedDescription)
+            let code = (error as? HelperError)?.code
+            pairingError = Self.pairingMessage(code: code, fallback: error.localizedDescription)
+            retryKeepsSignIn = Self.retryKeepsSignIn(code: code)
             phase = .signedOut
         }
     }
@@ -370,6 +382,7 @@ public final class RelayModel {
 
     private func pairWithQR(retry: Bool) async {
         pairingError = nil
+        retryKeepsSignIn = false
         lastError = nil
         phase = .scanning(code: nil)
         qrAttempt += 1

@@ -1,10 +1,83 @@
 import SwiftUI
 import WebKit
 
+/// The sign-in's cookie jar. It lives in memory only, never on disk, and is
+/// shared by every sign-in view, so a pairing that fails after the sign-in can
+/// be tried again without typing the password again. It is emptied once a
+/// pairing succeeds or the sign-in is abandoned.
+@MainActor
+enum SignInSession {
+    private(set) static var store = WKWebsiteDataStore.nonPersistent()
+
+    /// Drops the Google sign-in: the next sign-in starts from an empty jar.
+    static func reset() {
+        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+        store = .nonPersistent()
+    }
+}
+
+/// Google's sign-in as a step inside the welcome screen: a slim bar that says
+/// where the page comes from, and Google's page in a card under it.
+struct GoogleSignInStep: View {
+    var onCookies: ([String: String]) -> Void
+    var onBack: () -> Void
+    @State private var loadError: String?
+    @State private var loading = true
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: Theme.avatarGap) {
+                Button(action: onBack) {
+                    Label("Back", systemImage: "chevron.left")
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut(.cancelAction)
+                Spacer()
+                Image(systemName: "lock.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("accounts.google.com")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                // Balances the Back button so the address sits in the middle.
+                ProgressView().controlSize(.small).opacity(loading ? 1 : 0)
+                    .frame(width: 60, alignment: .trailing)
+            }
+            .padding(.bottom, Theme.avatarGap + 2)
+            ZStack {
+                GoogleSignInWebView(onCookies: onCookies,
+                                    onError: { loadError = $0 },
+                                    onLoading: { loading = $0 })
+                if let loadError {
+                    ContentUnavailableView {
+                        Label("Couldn't reach Google", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text(loadError)
+                    } actions: {
+                        Button("Back", action: onBack)
+                    }
+                    .background(.background)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+            Text("Sign in with the Google account Google Messages uses on your phone. Passkeys only work in web browsers, so Google will offer a tap on your phone or your password instead.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.top, Theme.gutter)
+        }
+        .frame(maxWidth: 460, minHeight: 340, maxHeight: 640)
+    }
+}
+
 /// Google's own sign-in page, in a private web view that keeps nothing on disk
 /// and can only go to Google. Once Google sets the account cookies libgm needs,
-/// they are handed to the helper (and from there into the Keychain session);
-/// the web view's store is then thrown away.
+/// they are handed to the helper (and from there into the Keychain session).
+/// Used when Google asks for a fresh sign-in on a pairing that is still good.
 struct GoogleSignInSheet: View {
     var onCookies: ([String: String]) -> Void
     var onCancel: () -> Void
@@ -45,7 +118,7 @@ struct GoogleSignInSheet: View {
     }
 }
 
-private struct GoogleSignInWebView: NSViewRepresentable {
+struct GoogleSignInWebView: NSViewRepresentable {
     var onCookies: ([String: String]) -> Void
     var onError: (String) -> Void
     var onLoading: (Bool) -> Void
@@ -54,6 +127,13 @@ private struct GoogleSignInWebView: NSViewRepresentable {
     // is Safari's engine, so present Safari's full user agent.
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    private static let noPasskeys = """
+        (() => {
+          const refuse = () => Promise.reject(new DOMException("Passkeys aren't available here.", "NotSupportedError"));
+          try { Object.defineProperty(window, "PublicKeyCredential", { value: undefined, configurable: false }); } catch (e) {}
+          try { if (navigator.credentials) { navigator.credentials.get = refuse; navigator.credentials.create = refuse; } } catch (e) {}
+        })();
+        """
     private static let start = URL(string:
         "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmessages.google.com%2Fweb%2Fconversations")!
 
@@ -63,8 +143,14 @@ private struct GoogleSignInWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        config.websiteDataStore = SignInSession.store
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        // macOS lets only web browsers use passkeys in a web view, so a passkey
+        // prompt here fails and leaves Google's page stuck. Telling the page
+        // passkeys aren't available makes Google offer a tap on the phone or
+        // the password instead.
+        config.userContentController.addUserScript(WKUserScript(
+            source: Self.noPasskeys, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = Self.userAgent
         webView.navigationDelegate = context.coordinator
@@ -77,9 +163,10 @@ private struct GoogleSignInWebView: NSViewRepresentable {
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        // The jar stays for a retry; SignInSession.reset() empties it. A cookie
+        // check still in flight must not pair after the user left.
+        coordinator.closed = true
         nsView.stopLoading()
-        let store = nsView.configuration.websiteDataStore
-        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
     }
 
     @MainActor
@@ -87,6 +174,7 @@ private struct GoogleSignInWebView: NSViewRepresentable {
         let parent: GoogleSignInWebView
         weak var webView: WKWebView?
         private var delivered = false
+        var closed = false
         private var signedInAt: Date?
 
         init(parent: GoogleSignInWebView) {
@@ -176,7 +264,7 @@ private struct GoogleSignInWebView: NSViewRepresentable {
         }
 
         private func deliver(_ cookies: [HTTPCookie]) {
-            guard !delivered else { return }
+            guard !delivered, !closed else { return }
             delivered = true
             // A name can repeat across Google's domains. libgm sends these to
             // messages.google.com, so take what that host would get: its own

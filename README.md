@@ -17,7 +17,7 @@ Google Messages, built to be safe to use on a computer someone else looks after.
 | **On screen** | Touch ID lock once paired, again after sleep; windows left out of screenshots and screen sharing |
 | **In notifications** | "New message", nothing more, unless you choose otherwise |
 | **On the network** | Three Google hosts over HTTPS, from inside the App Sandbox |
-| **Pairing** | A QR code from your phone; no Google password needed |
+| **Pairing** | Google's own sign-in, then an emoji tap on your phone; the sign-in is never written to disk |
 
 ![A conversation](docs/screens/conversation.png)
 
@@ -56,13 +56,21 @@ The details, and what no app can protect against, are in [SECURITY.md](SECURITY.
 
 ![Pairing](docs/screens/pairing.png)
 
-1. Open Relay and choose **Show QR Code**.
-2. On your phone, open Google Messages, tap your profile picture, then **Device pairing**,
-   then **QR code scanner**, and scan the code.
+1. Open Relay and choose **Sign in with Google**. Google's own sign-in page opens inside
+   the window; use the account Google Messages uses on your phone. macOS lets only web
+   browsers use passkeys, so Relay tells Google passkeys aren't available and Google
+   offers a tap on your phone or your password instead.
+2. Relay shows an emoji. Google Messages on your phone asks which one; tap it.
 
-Google is removing QR pairing in some countries. If your phone has no QR scanner, choose
-**Sign in with Google instead**: you sign in on Google's own page inside Relay, then tap
-the matching emoji on your phone.
+If pairing fails after you've signed in, **Try Again** goes straight back to the emoji
+without asking for your password again. That sign-in is held in memory only, and dropped
+as soon as the phone is paired, you go back, you switch to a QR code, or the failure was
+one a retry can't fix (such as the wrong Google account). It never outlives Relay.
+
+Google has removed QR pairing in the US and is removing it elsewhere. Where your phone
+still has **Device pairing → QR code scanner** in Google Messages, **Pair with a QR code
+instead** works too and keeps no Google cookies. Scan it from inside Google Messages:
+a phone's camera only sees a link to Google's help page.
 
 ## Building
 

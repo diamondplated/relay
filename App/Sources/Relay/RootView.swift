@@ -18,6 +18,10 @@ struct RootView: View {
         }
         .animation(.smooth(duration: 0.25), value: lock.isLocked)
         .animation(.smooth(duration: 0.3), value: model.phase)
+        .onChange(of: model.phase) { _, phase in
+            // Paired: the Google sign-in in memory has done its job.
+            if phase == .connecting || phase == .ready { SignInSession.reset() }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -99,9 +103,11 @@ struct StatusBanner: View {
         .sheet(isPresented: $showingSignIn) {
             GoogleSignInSheet { cookies in
                 showingSignIn = false
+                SignInSession.reset()
                 Task { await model.refreshGoogleSignIn(cookies: cookies) }
             } onCancel: {
                 showingSignIn = false
+                SignInSession.reset()
             }
         }
     }
