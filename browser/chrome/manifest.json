@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Relay Sign-in",
+  "version": "1.0.0",
+  "description": "Hands your Google Messages sign-in from Chrome to the Relay Mac app, sealed so only Relay can open it.",
+  "minimum_chrome_version": "120",
+  "permissions": ["cookies", "storage"],
+  "host_permissions": [
+    "https://messages.google.com/*",
+    "https://accounts.google.com/*"
+  ],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [
+    {
+      "matches": ["https://messages.google.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "icons": { "128": "icon128.png" }
+}

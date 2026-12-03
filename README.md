@@ -62,8 +62,15 @@ The details, and what no app can protect against, are in [SECURITY.md](SECURITY.
    offers a tap on your phone or your password instead.
 2. Relay shows an emoji. Google Messages on your phone asks which one; tap it.
 
-If pairing fails after you've signed in, **Try Again** goes straight back to the emoji
-without asking for your password again. That sign-in is held in memory only, and dropped
+**Prefer your passkey?** Choose **Use Chrome instead**. Relay opens Messages for web in
+Chrome, where passkeys work. Sign in there, then click **Send to Relay** in the Relay
+Sign-in extension's banner. The sign-in comes back sealed to a one-time key that only the
+waiting Relay holds. Adding the extension is a one-time step: see
+[browser/chrome](browser/chrome/README.md).
+
+If pairing fails after you've signed in, **Try Again** goes back the way you signed in.
+In Relay's own page it goes straight back to the emoji without asking for your password
+again. That sign-in is held in memory only, and dropped
 as soon as the phone is paired, you go back, you switch to a QR code, or the failure was
 one a retry can't fix (such as the wrong Google account). It never outlives Relay.
 

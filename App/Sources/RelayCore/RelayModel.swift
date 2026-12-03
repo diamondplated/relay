@@ -66,6 +66,8 @@ public final class RelayModel {
     /// The account of the last successful pairing, sealed in the Keychain, so a
     /// later sign-in can skip typing the email.
     public private(set) var rememberedAccount: String?
+    /// A Chrome sign-in Relay is waiting for, with its one-time key.
+    public private(set) var browserHandoff: BrowserHandoff?
 
     nonisolated static func retryKeepsSignIn(code: String?) -> Bool {
         ["incorrect_emoji", "pairing_cancelled", "pairing_timeout", "phone_not_responding"].contains(code ?? "")
@@ -327,6 +329,7 @@ public final class RelayModel {
             } else {
                 pairingError = Self.pairingMessage(code: payload?.code, fallback: payload?.message)
                 retryKeepsSignIn = Self.retryKeepsSignIn(code: payload?.code)
+                signedInAs = nil
             }
             phase = .signedOut
 
@@ -392,6 +395,43 @@ public final class RelayModel {
         }
     }
 
+    /// Starts a sign-in in Chrome, where passkeys work: returns the address to
+    /// open there. Relay then waits for `relay://pair` from its extension.
+    public func startBrowserSignIn() -> URL {
+        if let handoff = browserHandoff, !handoff.isExpired { return handoff.startURL }
+        pairingError = nil
+        let handoff = BrowserHandoff()
+        browserHandoff = handoff
+        return handoff.startURL
+    }
+
+    public func cancelBrowserSignIn() {
+        browserHandoff = nil
+        pairingError = nil
+    }
+
+    /// The extension's `relay://pair` link. Anything not sealed to the waiting
+    /// handoff is refused; with nothing waiting, the link is ignored. Returns
+    /// whether it was a real sign-in, so only that brings Relay forward.
+    @discardableResult
+    public func receiveBrowserSignIn(_ url: URL) async -> Bool {
+        guard let handoff = browserHandoff else { return false }
+        guard !handoff.isExpired else {
+            browserHandoff = nil
+            pairingError = "That Chrome sign-in waited too long. Start it again."
+            return false
+        }
+        do {
+            let contents = try handoff.open(url)
+            browserHandoff = nil
+            await pair(cookies: contents.cookies, account: contents.account)
+            return true
+        } catch {
+            pairingError = "Relay couldn't read what Chrome sent. Check the code in Chrome matches, then send it again."
+            return false
+        }
+    }
+
     /// QR-code pairing: no Google sign-in. The phone scans the code Relay shows,
     /// and Relay keeps only the pairing with the phone, never Google's login.
     public func pairWithQR() async {
@@ -399,6 +439,8 @@ public final class RelayModel {
     }
 
     private func pairWithQR(retry: Bool) async {
+        browserHandoff = nil
+        signedInAs = nil
         pairingError = nil
         retryKeepsSignIn = false
         lastError = nil
@@ -443,6 +485,7 @@ public final class RelayModel {
 
     public func cancelPairing() async {
         qrAttempt += 1
+        signedInAs = nil
         try? await connection?.call("pair.cancel")
         phase = .signedOut
     }
@@ -453,7 +496,9 @@ public final class RelayModel {
         do {
             try await helper().call("cookies.update", params: Params(cookies: cookies))
             needsGoogleSignIn = false
-            rememberAccount(account)
+            // A fresh sign-in for the same pairing: only fill in a missing account,
+            // never replace it with whichever account Google happened to return.
+            if rememberedAccount == nil { rememberAccount(account) }
         } catch {
             lastError = error.localizedDescription
         }

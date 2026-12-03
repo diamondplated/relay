@@ -36,6 +36,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 cp "$BIN/Relay" "$APP/Contents/MacOS/Relay"
 cp "$STAGE/relay-core" "$APP/Contents/Helpers/relay-core"
 cp "$ROOT/App/Resources/Info.plist" "$APP/Contents/Info.plist"
+# The Relay Sign-in extension for Chrome, for the user to add from Finder.
+ditto "$ROOT/browser/chrome" "$APP/Contents/Resources/Relay Sign-in for Chrome"
 if [ -f "$ROOT/App/Resources/Relay.icns" ]; then
     cp "$ROOT/App/Resources/Relay.icns" "$APP/Contents/Resources/Relay.icns"
 fi

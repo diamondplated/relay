@@ -138,16 +138,6 @@ struct GoogleSignInWebView: NSViewRepresentable {
           try { if (navigator.credentials) { navigator.credentials.get = refuse; navigator.credentials.create = refuse; } } catch (e) {}
         })();
         """
-    /// Google's sign-in, coming back to Messages for web; with the remembered
-    /// account filled in, so only the password or the phone tap is left.
-    static func start(hint: String?) -> URL {
-        var parts = URLComponents(string: "https://accounts.google.com/ServiceLogin")!
-        parts.queryItems = [URLQueryItem(name: "continue", value: "https://messages.google.com/web/conversations")]
-        if let hint, !hint.isEmpty {
-            parts.queryItems! += [URLQueryItem(name: "Email", value: hint), URLQueryItem(name: "login_hint", value: hint)]
-        }
-        return parts.url!
-    }
 
     /// Google's footer (language, help, privacy, terms) is noise in a step this
     /// small; the page's own sign-in controls are left alone.
@@ -180,7 +170,7 @@ struct GoogleSignInWebView: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         context.coordinator.webView = webView
-        webView.load(URLRequest(url: Self.start(hint: hint)))
+        webView.load(URLRequest(url: GoogleAccount.signInURL(hint: hint)))
         return webView
     }
 

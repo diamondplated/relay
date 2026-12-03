@@ -99,6 +99,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return bundled
     }
 
+    /// `relay://pair` from the Relay Sign-in extension in Chrome.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme == "relay" {
+            Task {
+                // Only a sign-in that opened brings Relay forward; junk doesn't get to.
+                if await model.receiveBrowserSignIn(url) { NSApp.activate() }
+            }
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Builds before in-memory playback left videos here; clear any that remain.
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appending(path: "playback"))

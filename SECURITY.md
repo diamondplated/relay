@@ -15,11 +15,12 @@ issue.
 |---|---|---|
 | The pairing with your phone (libgm's session, including Google cookies if you used Google sign-in) | One login-Keychain item, sealed with ECIES (P-256, HKDF-SHA256, AES-256-GCM) to a key that lives in this Mac's Secure Enclave | Not from the file: it's ciphertext, and the key can't leave the Secure Enclave, so a backup, a copied disk or another Mac can't open it. See Limits for code running as you on this Mac |
 | Muted conversations (conversation IDs only) | A second Keychain item, sealed the same way | No |
+| The Google account's email | A third Keychain item, sealed the same way | No |
 | Settings (lock on/off, notification detail, Return-to-send) | Relay's preferences file | Yes, but they hold no message content |
-
-On a Mac without a Secure Enclave (a virtual machine, for one) the two Keychain items are
-stored unsealed; Settings → Privacy shows which applies.
 | Messages, contacts, pictures, videos, voice notes, drafts | Memory only | Nothing on disk to read |
+
+On a Mac without a Secure Enclave (a virtual machine, for one) the Keychain items are
+stored unsealed; Settings → Privacy shows which applies.
 
 Videos and voice notes play straight from memory through an `AVAssetResourceLoader`;
 no temporary file is written, and `Relay --self-test` checks that. Window restoration is
@@ -60,6 +61,25 @@ by Google Messages' own web protocol.
   again. It is emptied once pairing succeeds, when you go back or switch to QR, and after a
   failure a retry can't fix, such as the wrong account. It never outlives Relay. QR pairing, where Google still offers it, never asks
   for your Google password and stores no Google cookies.
+- **Signing in with Chrome.** For passkeys, Relay can take the sign-in from Chrome instead.
+  It makes a one-time P-256 key pair in memory and opens Messages for web with the public
+  half in the address's fragment, which never reaches a server. The Relay Sign-in
+  extension seals the cookies Chrome would send to `messages.google.com`, plus the
+  account's email, to that key (ECDH with a one-time key, HKDF-SHA256, AES-256-GCM, with
+  the attempt's id as associated data), and hands the result to Relay through a
+  `relay://` link. The link carries only sealed bytes. Relay refuses anything not sealed
+  to the attempt it is waiting on, forgets the key once it opens one, and gives up after
+  ten minutes. Junk links don't bring Relay forward. Relay and the extension's banner show
+  the same four-letter code, so a page that swapped in its own key shows a different one.
+  Only the seven cookies the sign-in uses are sent. The public key travels in a web
+  address, so it isn't secret. Someone who read it from Chrome's history could seal their
+  own sign-in to Relay while it waits, and Relay would then pair with their account, not
+  read yours. The extension
+  asks only for `cookies` and `storage` on `messages.google.com` and
+  `accounts.google.com`. The pending key stays in Chrome's session storage for ten
+  minutes at most, and the page's own scripts never see the key or the cookies.
+- **The account's email** is kept so the next sign-in can skip typing it. It is a third
+  Keychain item, sealed like the pairing, and deleted on sign-out.
 
 ## Limits
 
