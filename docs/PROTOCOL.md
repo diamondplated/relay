@@ -66,7 +66,17 @@ that the app hands back unchanged.
 `session` is the exact string the helper last sent in a `session` event: standard base64 of the
 libgm `AuthData` JSON. It is opaque to the app, so uint64 IDs inside it stay exact.
 With a session the helper creates the client, `FetchConfig`, `Connect`, and reports progress
-through `connection` events. Without one it waits for `pair.google`.
+through `connection` events. Without one it waits for `pair.qr` or `pair.google`.
+
+### `pair.qr` `{}` → `{}` immediately, then events
+QR pairing, the default: no Google sign-in, so the session holds no Google cookies.
+
+- `pair.qr` `{"url": "https://support.google.com/messages/?p=web_computer#?c=..."}`: draw it as a
+  QR code. A new one follows every 30 seconds, six in all.
+- `pair.done` `{}` / `pair.failed` as below (`pairing_timeout` after the sixth code).
+
+Follows the bridge's QR login: `FetchConfig`, `StartLogin`, `RefreshPhoneRelay` every 30 s, and
+on `PairCallback` disconnect, wait 2 s for the phone to store the pairing, then connect.
 
 ### `pair.google`
 `{"cookies": {"SAPISID": "...", "SID": "...", ...}}` → `{}` immediately, then events:
@@ -86,7 +96,7 @@ Uses `NewAuthData()`, `SetCookies`, `FetchConfig`, then `DoGaiaPairing` (or
 because of `auth_expired`) and reconnects without re-pairing.
 
 ### `unpair` `{}` → `{}`
-`UnpairGaia`, disconnect, forget the client. Then emits `session` with `null`.
+`Unpair` (libgm picks the QR or Google-account path), disconnect, forget the client. Then emits `session` with `null`.
 
 ### `conversations.list`
 `{"folder": "inbox"|"archive"|"spam_blocked", "count": 75, "cursor": <cursor|null>}` →

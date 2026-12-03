@@ -165,7 +165,7 @@ struct MediaViewer: View {
     @Environment(\.dismiss) private var dismiss
     var item: ViewerItem
     @State private var data: Data?
-    @State private var playerURL: URL?
+    @State private var playback: MemoryPlayback?
     @State private var askedForFullSize = false
 
     /// The part as the model has it now: a full-size copy can replace the
@@ -208,8 +208,8 @@ struct MediaViewer: View {
                         .resizable()
                         .scaledToFit()
                         .padding(Theme.gutter)
-                } else if let playerURL {
-                    VideoPlayer(player: AVPlayer(url: playerURL))
+                } else if let playback {
+                    VideoPlayer(player: playback.player)
                 } else if data == nil {
                     ProgressView().controlSize(.regular).tint(.white)
                 }
@@ -226,43 +226,63 @@ struct MediaViewer: View {
             let loaded = await model.mediaData(part, thumbnail: !part.isFullSize)
             guard !Task.isCancelled else { return }
             if loaded != nil || data == nil { data = loaded }
-            if let loaded, part.isVideo || part.isAudio, playerURL == nil {
-                playerURL = PlaybackFile.write(loaded, part: part)
-                // Closed while the file was being written: take it straight back off disk.
-                if Task.isCancelled, let playerURL { PlaybackFile.remove(playerURL) }
+            if let loaded, part.isVideo || part.isAudio, playback == nil {
+                playback = MemoryPlayback(data: loaded, mime: part.mime)
             }
         }
         .onDisappear {
-            if let playerURL { PlaybackFile.remove(playerURL) }
-            playerURL = nil
+            playback?.player.pause()
+            playback = nil
         }
     }
 }
 
-/// AVPlayer can't play from memory, so a video or voice note is written to the
-/// app's own sandboxed temporary folder for as long as the viewer is open,
-/// readable only by this user, and deleted when it closes and at every launch.
-enum PlaybackFile {
-    static var folder: URL {
-        FileManager.default.temporaryDirectory.appending(path: "playback", directoryHint: .isDirectory)
+/// Plays a video or voice note straight from memory: AVFoundation asks this
+/// loader for byte ranges of a made-up URL, so the decrypted media is never
+/// written to a file, not even a temporary one.
+final class MemoryPlayback: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
+    let player: AVPlayer
+    private let data: Data
+    private let contentType: String
+    private let queue = DispatchQueue(label: "relay.memory-playback")
+
+    init(data: Data, mime: String) {
+        self.data = data
+        contentType = UTType(mimeType: mime)?.identifier
+            ?? (mime.hasPrefix("audio/") ? UTType.mpeg4Audio.identifier : UTType.mpeg4Movie.identifier)
+        // The scheme is unknown to AVFoundation, so every read comes to this loader.
+        let asset = AVURLAsset(url: URL(string: "relay-memory://media/\(UUID().uuidString)")!)
+        player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        super.init()
+        // The loader is held weakly; the viewer keeps this object alive.
+        asset.resourceLoader.setDelegate(self, queue: queue)
     }
 
-    static func write(_ data: Data, part: Media) -> URL? {
-        let manager = FileManager.default
-        try? manager.createDirectory(at: folder, withIntermediateDirectories: true,
-                                     attributes: [.posixPermissions: 0o700])
-        let ext = UTType(mimeType: part.mime)?.preferredFilenameExtension ?? "mp4"
-        let url = folder.appending(path: UUID().uuidString + "." + ext)
-        guard manager.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600]) else { return nil }
-        return url
-    }
-
-    static func remove(_ url: URL) {
-        try? FileManager.default.removeItem(at: url)
-    }
-
-    static func removeAll() {
-        try? FileManager.default.removeItem(at: folder)
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
+                        shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
+        if let info = request.contentInformationRequest {
+            info.contentType = contentType
+            info.contentLength = Int64(data.count)
+            info.isByteRangeAccessSupported = true
+        }
+        if let range = request.dataRequest {
+            let start = Int(range.currentOffset != 0 ? range.currentOffset : range.requestedOffset)
+            guard start >= 0, start <= data.count else {
+                request.finishLoading(with: NSError(domain: NSURLErrorDomain, code: NSURLErrorBadURL))
+                return true
+            }
+            let wanted = range.requestsAllDataToEndOfResource ? data.count - start : range.requestedLength
+            let end = min(data.count, start + max(0, wanted))
+            // A megabyte at a time, so a seek in a long video doesn't copy the rest of it.
+            var offset = start
+            while offset < end, !request.isCancelled {
+                let next = min(end, offset + 1 << 20)
+                range.respond(with: data.subdata(in: offset..<next))
+                offset = next
+            }
+        }
+        request.finishLoading()
+        return true
     }
 }
 

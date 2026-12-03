@@ -27,7 +27,7 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>Personal use. Built on libgm (AGPL-3.0).</string>
+    <string>Free software under the GNU AGPL v3. Not affiliated with Google.</string>
     <key>NSSupportsAutomaticTermination</key>
     <false/>
 </dict>

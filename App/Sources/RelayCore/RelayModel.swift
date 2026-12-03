@@ -6,6 +6,8 @@ public enum Phase: Equatable, Sendable {
     case launching
     /// No pairing. Show the welcome screen.
     case signedOut
+    /// Showing a QR code for the phone to scan (nil while the first one comes).
+    case scanning(code: String?)
     /// Google sign-in finished; the phone is being asked to confirm.
     case pairing(emoji: String?)
     /// Paired, getting the first answer from the phone.
@@ -109,6 +111,7 @@ public final class RelayModel {
     // MARK: Private
 
     private let store: SessionStore
+    private let mutedStore: SessionStore
     private let makeTransport: () throws -> LineTransport
     private var connection: HelperConnection?
     private var eventTask: Task<Void, Never>?
@@ -127,9 +130,12 @@ public final class RelayModel {
     private var lastTypingSent: [String: Date] = [:]
     private var stopping = false
 
-    public init(store: SessionStore, makeTransport: @escaping () throws -> LineTransport) {
+    public init(store: SessionStore, mutedStore: SessionStore = MemorySessionStore(),
+                makeTransport: @escaping () throws -> LineTransport) {
         self.store = store
+        self.mutedStore = mutedStore
         self.makeTransport = makeTransport
+        mutedIDs = loadMuted()
     }
 
     // MARK: - Lifecycle
@@ -247,7 +253,7 @@ public final class RelayModel {
             try? store.delete()
             resetAccountState()
             phase = .signedOut
-            lastError = "Your phone ended this pairing. Sign in again to reconnect."
+            lastError = "This pairing has ended. Pair again to reconnect."
 
         case "auth_expired":
             needsGoogleSignIn = true
@@ -259,6 +265,12 @@ public final class RelayModel {
                 phase = .pairing(emoji: payload.emoji)
             }
 
+        case "pair.qr":
+            struct Payload: Decodable { var url: String }
+            if let payload = try? event.decode(Payload.self), case .scanning = phase {
+                phase = .scanning(code: payload.url)
+            }
+
         case "pair.done":
             pairingError = nil
             phase = .connecting
@@ -266,7 +278,12 @@ public final class RelayModel {
         case "pair.failed":
             struct Payload: Decodable { var code: String; var message: String }
             let payload = try? event.decode(Payload.self)
-            pairingError = Self.pairingMessage(code: payload?.code, fallback: payload?.message)
+            if case .scanning = phase {
+                // The helper's own words fit the QR flow better than the emoji ones.
+                pairingError = payload?.message ?? "Pairing didn't finish. Try again."
+            } else {
+                pairingError = Self.pairingMessage(code: payload?.code, fallback: payload?.message)
+            }
             phase = .signedOut
 
         case "conversation":
@@ -327,6 +344,20 @@ public final class RelayModel {
         }
     }
 
+    /// QR-code pairing: no Google sign-in. The phone scans the code Relay shows,
+    /// and Relay keeps only the pairing with the phone, never Google's login.
+    public func pairWithQR() async {
+        pairingError = nil
+        lastError = nil
+        phase = .scanning(code: nil)
+        do {
+            try await helper().call("pair.qr")
+        } catch {
+            pairingError = error.localizedDescription
+            phase = .signedOut
+        }
+    }
+
     public func cancelPairing() async {
         try? await connection?.call("pair.cancel")
         phase = .signedOut
@@ -352,6 +383,8 @@ public final class RelayModel {
             phoneTold = false
         }
         try? store.delete()
+        try? mutedStore.delete()
+        mutedIDs.removeAll()
         resetAccountState()
         phase = .signedOut
         if !phoneTold {
@@ -470,12 +503,35 @@ public final class RelayModel {
     /// Google Messages for web has no mute, so muting is this Mac's own setting:
     /// a muted conversation never notifies or counts toward the Dock badge here.
     /// Only conversation IDs are stored.
-    public private(set) var mutedIDs: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "mutedConversations") ?? [])
+    /// Kept sealed in the Keychain beside the session, not in preferences.
+    public private(set) var mutedIDs: Set<String> = []
 
     public func setMuted(_ conversationID: String, _ muted: Bool) {
         if muted { mutedIDs.insert(conversationID) } else { mutedIDs.remove(conversationID) }
-        UserDefaults.standard.set(Array(mutedIDs), forKey: "mutedConversations")
+        if let data = try? JSONEncoder().encode(Array(mutedIDs).sorted()) {
+            do {
+                try mutedStore.save(String(decoding: data, as: UTF8.self))
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
         conversations[conversationID]?.muted = muted
+    }
+
+    private func loadMuted() -> Set<String> {
+        // Older builds kept the list in preferences; move it into the Keychain,
+        // and only drop the old copy once the sealed one is saved. A store that
+        // doesn't persist (the demo's) never takes it.
+        if mutedStore.persists, let legacy = UserDefaults.standard.stringArray(forKey: "mutedConversations") {
+            if let data = try? JSONEncoder().encode(legacy),
+               (try? mutedStore.save(String(decoding: data, as: UTF8.self))) != nil {
+                UserDefaults.standard.removeObject(forKey: "mutedConversations")
+            }
+            return Set(legacy)
+        }
+        guard let text = try? mutedStore.load(),
+              let list = try? JSONDecoder().decode([String].self, from: Data(text.utf8)) else { return [] }
+        return Set(list)
     }
 
     private func upsert(_ conversation: Conversation) {

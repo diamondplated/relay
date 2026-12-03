@@ -1,8 +1,10 @@
+import CoreImage.CIFilterBuiltins
 import RelayCore
 import SwiftUI
 
-/// First run and after signing out: what Relay is, then Google sign-in, then
-/// the emoji confirmation on the phone.
+/// First run and after signing out: what Relay is, then a QR code for the
+/// phone to scan. Google sign-in with an emoji confirmation stays as the way
+/// in for accounts where Google no longer offers the code.
 struct WelcomeView: View {
     @Environment(RelayModel.self) private var model
     @State private var showingSignIn = false
@@ -11,7 +13,16 @@ struct WelcomeView: View {
         VStack(spacing: 0) {
             Spacer(minLength: Theme.gutter)
             Group {
-                if case .pairing(let emoji) = model.phase {
+                if case .scanning(let code) = model.phase {
+                    QRStep(code: code) {
+                        Task { await model.cancelPairing() }
+                    } onUseGoogle: {
+                        Task {
+                            await model.cancelPairing()
+                            showingSignIn = true
+                        }
+                    }
+                } else if case .pairing(let emoji) = model.phase {
                     PairingStep(emoji: emoji) {
                         Task { await model.cancelPairing() }
                     }
@@ -49,10 +60,10 @@ struct WelcomeView: View {
                 .padding(.top, Theme.unit)
 
             VStack(alignment: .leading, spacing: Theme.gutter) {
-                StepRow(number: 1, title: "Sign in to Google",
-                        detail: "Use the account Google Messages uses on your phone.")
-                StepRow(number: 2, title: "Confirm on your phone",
-                        detail: "Messages shows a few emoji. Tap the one Relay shows you.")
+                StepRow(number: 1, title: "Open Google Messages on your phone",
+                        detail: "Tap your profile picture, then Device pairing.")
+                StepRow(number: 2, title: "Scan the code Relay shows",
+                        detail: "No Google password is typed here, and none is kept.")
             }
             .padding(.vertical, Theme.gutter * 2)
 
@@ -65,20 +76,27 @@ struct WelcomeView: View {
             }
 
             Button {
-                showingSignIn = true
+                Task { await model.pairWithQR() }
             } label: {
-                Text("Sign in with Google")
+                Label("Show QR Code", systemImage: "qrcode")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.extraLarge)
             .keyboardShortcut(.defaultAction)
+
+            Button("Your phone has no QR scanner? Sign in with Google instead") {
+                showingSignIn = true
+            }
+            .buttonStyle(.link)
+            .font(.callout)
+            .padding(.top, Theme.gutter)
         }
     }
 
     private var footer: some View {
         Label {
-            Text("Your pairing is kept in your Mac's Keychain. Messages are held in memory and gone when Relay quits. Google sees this Mac as Messages for web.")
+            Text("Your pairing is kept in your Mac's Keychain, sealed to this Mac. Messages are held in memory and gone when Relay quits. Google sees this Mac as Messages for web.")
         } icon: {
             Image(systemName: "lock.shield")
         }
@@ -108,6 +126,68 @@ private struct StepRow: View {
             }
             Spacer(minLength: 0)
         }
+    }
+}
+
+private struct QRStep: View {
+    var code: String?
+    var onCancel: () -> Void
+    var onUseGoogle: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(.white)
+                    .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
+                if let code, let image = QRImage.make(code) {
+                    Image(nsImage: image)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(18)
+                        .transition(.opacity)
+                        .id(code)
+                        .accessibilityLabel("Pairing code")
+                } else {
+                    ProgressView().controlSize(.regular)
+                }
+            }
+            .frame(width: 236, height: 236)
+            .animation(.easeInOut(duration: 0.25), value: code)
+            .padding(.bottom, Theme.gutter * 2)
+
+            Text("Scan with your phone")
+                .font(.title2.weight(.semibold))
+            Text("In Google Messages, tap your profile picture, then Device pairing, then QR code scanner. The code changes every 30 seconds.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, Theme.unit + 2)
+
+            HStack(spacing: Theme.gutter) {
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .controlSize(.large)
+                Button("Sign in with Google instead", action: onUseGoogle)
+                    .buttonStyle(.link)
+            }
+            .padding(.top, Theme.gutter * 2)
+        }
+    }
+}
+
+/// A crisp QR code from a string, drawn on the Mac; the code never leaves it.
+enum QRImage {
+    static func make(_ text: String) -> NSImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        let rep = NSCIImageRep(ciImage: scaled)
+        let image = NSImage(size: rep.size)
+        image.addRepresentation(rep)
+        return image
     }
 }
 

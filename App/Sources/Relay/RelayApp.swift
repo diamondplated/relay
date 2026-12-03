@@ -15,6 +15,9 @@ struct RelayApp: App {
                 .frame(minWidth: 760, minHeight: 480)
         }
         .defaultSize(width: 1040, height: 700)
+        // No saved window state: AppKit's restoration keeps a snapshot of the
+        // window's contents on disk.
+        .restorationBehavior(.disabled)
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands { RelayCommands(model: delegate.model, lock: delegate.lock) }
 
@@ -23,6 +26,7 @@ struct RelayApp: App {
                 .environment(delegate.model)
                 .environment(delegate.lock)
         }
+        .restorationBehavior(.disabled)
     }
 }
 
@@ -34,7 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     override init() {
         let demo = CommandLine.arguments.contains("--demo")
-        model = RelayModel(store: demo ? MemorySessionStore() : KeychainSessionStore()) {
+        model = RelayModel(store: demo ? MemorySessionStore() : KeychainSessionStore(),
+                           mutedStore: demo ? MemorySessionStore() : KeychainSessionStore(account: "muted-conversations")) {
             try ProcessTransport(executable: AppDelegate.helperURL()) { line in
                 Task { @MainActor in AppDelegate.shared?.model.appendLog(line) }
             }
@@ -84,7 +89,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        PlaybackFile.removeAll()
+        // Builds before in-memory playback left videos here; clear any that remain.
+        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appending(path: "playback"))
+        WindowPrivacy.start(demo: CommandLine.arguments.contains("--demo"))
         if CommandLine.arguments.contains("--self-test") {
             Task { await SelfTest.run() }
             return
@@ -132,7 +139,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Task {
             await model.stop()
-            PlaybackFile.removeAll()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -160,11 +166,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func notify(_ conversation: Conversation, _ message: Message) {
         let defaults = UserDefaults.standard
         guard defaults.object(forKey: Preferences.notifications) as? Bool ?? true else { return }
-        let showPreview = defaults.object(forKey: Preferences.notificationPreviews) as? Bool ?? false
+        let detail = NotificationDetail(rawValue: defaults.string(forKey: Preferences.notificationDetail) ?? "") ?? .none
         let content = UNMutableNotificationContent()
-        if lock.isLocked || !showPreview {
+        // Whatever goes in here is kept in macOS's notification database.
+        if lock.isLocked || detail == .none {
             content.title = "Relay"
-            content.body = lock.isLocked ? "New message" : "New message from \(conversation.displayName)"
+            content.body = "New message"
+        } else if detail == .sender {
+            content.title = "Relay"
+            content.body = "New message from \(conversation.displayName)"
         } else {
             content.title = conversation.displayName
             if conversation.isGroup, let sender = conversation.participant(message.participantID) {
@@ -173,7 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             content.body = message.hasText ? message.text : (message.media.isEmpty ? "New message" : "Sent an attachment")
         }
         content.sound = .default
-        content.threadIdentifier = conversation.id
+        content.threadIdentifier = detail == .none ? "relay" : conversation.id
         content.userInfo = ["conversationID": conversation.id]
         guard Bundle.main.bundleIdentifier != nil else { return }
         let request = UNNotificationRequest(identifier: message.id, content: content, trigger: nil)
@@ -203,10 +213,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
 enum Preferences {
     static let notifications = "notificationsEnabled"
-    static let notificationPreviews = "notificationPreviews"
+    static let notificationDetail = "notificationDetail"
+    static let hideFromCapture = "hideFromCapture"
     static let requireUnlock = "requireUnlock"
     static let lockWhenAway = "lockWhenAway"
     static let enterToSend = "enterToSend"
+}
+
+enum NotificationDetail: String {
+    case none, sender, full
+}
+
+/// Keeps every Relay window (sheets, popovers and Settings included) out of
+/// screenshots, recordings and screen sharing while the setting is on, and
+/// keeps AppKit from saving window state.
+@MainActor
+enum WindowPrivacy {
+    private static var observers: [NSObjectProtocol] = []
+    private static var demo = false
+
+    static func start(demo: Bool) {
+        self.demo = demo
+        UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+        let center = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification,
+                     NSWindow.willBeginSheetNotification, NSWindow.didUpdateNotification,
+                     UserDefaults.didChangeNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { apply() }
+            })
+        }
+        apply()
+    }
+
+    static func apply() {
+        // The demo's made-up people stay capturable, for screenshots of the app.
+        let hide = !demo && (UserDefaults.standard.object(forKey: Preferences.hideFromCapture) as? Bool ?? true)
+        let wanted: NSWindow.SharingType = hide ? .none : .readOnly
+        for window in NSApp.windows where window.sharingType != wanted || window.isRestorable {
+            window.sharingType = wanted
+            window.isRestorable = false
+        }
+    }
 }
 
 struct RelayCommands: Commands {

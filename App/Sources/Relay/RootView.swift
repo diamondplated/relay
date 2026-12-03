@@ -26,7 +26,7 @@ struct RootView: View {
             ProgressView()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .signedOut, .pairing:
+        case .signedOut, .pairing, .scanning:
             WelcomeView()
         case .connecting, .ready:
             MainView()

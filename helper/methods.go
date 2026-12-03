@@ -27,6 +27,7 @@ func init() {
 	methods = map[string]handlerFunc{
 		"start":               methodStart,
 		"pair.google":         methodPairGoogle,
+		"pair.qr":             methodPairQR,
 		"pair.cancel":         methodPairCancel,
 		"cookies.update":      methodCookiesUpdate,
 		"unpair":              methodUnpair,
@@ -150,6 +151,11 @@ func methodCookiesUpdate(c *Core, params json.RawMessage) (any, error) {
 	if auth == nil || auth.Browser == nil {
 		c.mu.Unlock()
 		return nil, newErr(codeNotPaired, "not paired with a phone")
+	}
+	if !auth.IsGoogleAccount() {
+		// A QR pairing never holds Google cookies; don't let one start.
+		c.mu.Unlock()
+		return nil, errBadRequest("this pairing was made with a QR code and has no Google sign-in")
 	}
 	auth.SetCookies(cookies)
 	cli, gen := c.installClientLocked()

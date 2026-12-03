@@ -18,6 +18,12 @@ public protocol SessionStore: Sendable {
     func load() throws -> String?
     func save(_ session: String) throws
     func delete() throws
+    /// Whether what is saved outlives the app.
+    var persists: Bool { get }
+}
+
+extension SessionStore {
+    public var persists: Bool { true }
 }
 
 public struct KeychainSessionStore: SessionStore {
@@ -180,4 +186,6 @@ public final class MemorySessionStore: SessionStore, @unchecked Sendable {
     public func delete() throws {
         lock.withLock { value = nil }
     }
+
+    public var persists: Bool { false }
 }

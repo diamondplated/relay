@@ -1,0 +1,74 @@
+# Security
+
+Relay is meant to be safe to run on a computer someone else administers, such as a
+work laptop. This page says what it protects, how, and where the limits are.
+
+## Reporting a problem
+
+Please report vulnerabilities privately through GitHub's
+**Report a vulnerability** button on this repository's Security tab, not in a public
+issue.
+
+## What Relay keeps on disk
+
+| What | Where | Readable by an administrator? |
+|---|---|---|
+| The pairing with your phone (libgm's session, including Google cookies if you used Google sign-in) | One login-Keychain item, sealed with ECIES (P-256, HKDF-SHA256, AES-256-GCM) to a key that lives in this Mac's Secure Enclave | Not from the file: it's ciphertext, and the key can't leave the Secure Enclave, so a backup, a copied disk or another Mac can't open it. See Limits for code running as you on this Mac |
+| Muted conversations (conversation IDs only) | A second Keychain item, sealed the same way | No |
+| Settings (lock on/off, notification detail, Return-to-send) | Relay's preferences file | Yes, but they hold no message content |
+
+On a Mac without a Secure Enclave (a virtual machine, for one) the two Keychain items are
+stored unsealed; Settings → Privacy shows which applies.
+| Messages, contacts, pictures, videos, voice notes, drafts | Memory only | Nothing on disk to read |
+
+Videos and voice notes play straight from memory through an `AVAssetResourceLoader`;
+no temporary file is written, and `Relay --self-test` checks that. Window restoration is
+off, so AppKit never saves a snapshot of the window. Nothing is sent to the system log.
+
+## What leaves the Mac
+
+The bundled helper (`relay-core`, Go) speaks Google Messages for web's protocol through
+[libgm](https://github.com/mautrix/gmessages). It may connect only to
+`messages.google.com`, `instantmessaging-pa.googleapis.com` and
+`instantmessaging-pa.clients6.google.com`, over HTTPS. The check runs on every request,
+redirects included, and again when a connection is dialled. IP addresses, proxies and
+plain HTTP are refused. Messages are end-to-end encrypted between Relay and your phone
+by Google Messages' own web protocol.
+
+## Other protections
+
+- **App Sandbox and hardened runtime.** The helper inherits the app's sandbox and can't
+  reach files outside it. Entitlements: outgoing network, and files you pick yourself.
+- **Lock.** Touch ID or your password, on by default, again after sleep, screen lock or
+  screensaver. While locked nothing is drawn, read receipts aren't sent, menu actions and
+  Settings are unavailable, and delivered notifications are removed. Turning the lock off
+  needs Touch ID or your password first.
+- **Notifications.** By default they say only "New message". macOS stores delivered
+  notifications in its own database, so who wrote and what appear there only if you ask
+  for them in Settings. Banners are drawn by macOS, not by Relay, so the screen-capture
+  setting below doesn't cover them.
+- **A QR pairing never holds Google cookies.** If Google rejects it, Relay asks for a new
+  QR code rather than a Google sign-in.
+- **Screen capture.** Relay asks macOS to leave its windows out of screenshots,
+  recordings and screen sharing (`NSWindow.sharingType = .none`). Most tools honour it,
+  but macOS doesn't guarantee that every capture method will.
+- **Pairing.** QR pairing is the default. It never asks for your Google password and
+  stores no Google cookies. The fallback, Google sign-in, runs in a private web view that
+  keeps nothing on disk, whose frames can load only Google pages over HTTPS. Its
+  cookies go into the sealed Keychain item and nowhere else.
+
+## Limits
+
+- **Code running as you on this Mac is inside the boundary.** An administrator with
+  root, or malware running as you, can read Relay's memory while it runs, and can ask
+  this Mac's Secure Enclave to open the sealed pairing just as Relay does. Sealing
+  protects against copies of the disk, backups and other machines, not against someone
+  who already controls the logged-in Mac.
+- **The keyboard learns what you type.** macOS keeps on-device typing data
+  (autocorrect, predictive text) for every text field. Turn those off in System Settings
+  → Keyboard if that matters to you.
+- **Saving an attachment** writes it where you choose; that copy is yours to protect.
+- **Copying** puts text or a picture on the clipboard, which other apps can read.
+- **libgm is unofficial.** It's reverse-engineered, and Google's terms forbid using
+  undocumented Google APIs. Google could change or block it at any time, or act against the
+  account that uses it.

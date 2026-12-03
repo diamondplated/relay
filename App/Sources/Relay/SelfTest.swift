@@ -6,6 +6,19 @@ import RelayCore
 /// the Keychain round-trips and the bundled helper starts and answers. Prints
 /// one line per check and exits 0 only if all pass. Touches no real pairing.
 enum SelfTest {
+    static func silentWAV(seconds: Int = 1, rate: Int = 8000) -> Data {
+        let samples = seconds * rate
+        var data = Data()
+        func add(_ string: String) { data.append(contentsOf: Array(string.utf8)) }
+        func add32(_ value: Int) { withUnsafeBytes(of: UInt32(value).littleEndian) { data.append(contentsOf: $0) } }
+        func add16(_ value: Int) { withUnsafeBytes(of: UInt16(value).littleEndian) { data.append(contentsOf: $0) } }
+        add("RIFF"); add32(36 + samples * 2); add("WAVE")
+        add("fmt "); add32(16); add16(1); add16(1); add32(rate); add32(rate * 2); add16(2); add16(16)
+        add("data"); add32(samples * 2)
+        data.append(Data(count: samples * 2))
+        return data
+    }
+
     @MainActor
     static func run() async {
         var ok = true
@@ -55,6 +68,21 @@ enum SelfTest {
         }
 
         let home = NSHomeDirectory()
+        // A second of silence as WAV, played through the in-memory loader: it
+        // must become playable without any file appearing in the container.
+        let tmpBefore = (try? FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())) ?? []
+        let playback = MemoryPlayback(data: SelfTest.silentWAV(), mime: "audio/wav")
+        var playable = false
+        for _ in 0..<150 where !playable {
+            try? await Task.sleep(for: .milliseconds(100))
+            playable = playback.player.currentItem?.status == .readyToPlay
+        }
+        let tmpAfter = (try? FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())) ?? []
+        check("plays media from memory", playable,
+              "status \(playback.player.currentItem?.status.rawValue ?? -1) \(playback.player.currentItem?.error?.localizedDescription ?? "")")
+        let added = Set(tmpAfter).subtracting(tmpBefore)
+        check("playback wrote no file", added.isEmpty, added.sorted().joined(separator: ", "))
+
         check("sandboxed", home.contains("/Library/Containers/io.github.diamondplated.Relay"), home)
         fflush(stdout)
         exit(ok ? 0 : 1)

@@ -224,6 +224,13 @@ func (c *Core) authExpired(gen uint64) {
 		c.mu.Unlock()
 		return
 	}
+	if c.auth != nil && !c.auth.IsGoogleAccount() {
+		// A QR pairing has no Google sign-in to refresh: a rejection means the
+		// pairing itself is gone, and the way back is a new QR code.
+		c.mu.Unlock()
+		c.loggedOut(gen, "pairing expired")
+		return
+	}
 	c.dropClientLocked()
 	auth := c.auth
 	c.mu.Unlock()

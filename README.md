@@ -1,56 +1,97 @@
 # Relay
 
-A private Mac app for texting from your Android phone, through Google Messages.
-Built for one person's Mac; not published anywhere.
+Text from your Android phone on your Mac. Relay is a native macOS app for
+Google Messages, built to be safe to use on a computer someone else looks after.
 
 ![A conversation](docs/screens/conversation.png)
-![A group](docs/screens/group.png)
 
-## Using it
+Relay is not made by or affiliated with Google. It talks to your phone the same way
+messages.google.com does, through the unofficial [libgm](https://github.com/mautrix/gmessages)
+library. See [the risks](#the-risks) before you use it.
 
-1. Open Relay and choose **Sign in with Google**. Google's own sign-in page opens
-   in a private window that can only go to Google.
-2. Your phone shows an emoji. Tap the matching one in Google Messages.
-3. Your conversations appear. Leave the phone on and connected; Relay talks to it
-   the same way messages.google.com does.
+## Features
 
-## What it keeps, and where
+- Conversations, groups, replies, reactions, typing indicators, read receipts
+- Photos, videos, voice notes and files: send by drag, paste or picker; view, play and save
+- Search across conversations and loaded messages
+- Archive, spam and block, delete, rename RCS groups, new conversations from contacts
+- Notifications (detail is your choice), Dock badge, keyboard shortcuts throughout
+- Light and dark appearance
 
-- **Your Google session:** one item in your login Keychain, never synced to
-  iCloud, sealed with a key that lives in this Mac's Secure Enclave. A copy in a
-  backup or on another Mac can't be opened; you'd sign in again there.
-- **Messages, photos, contacts:** in memory only. Quitting Relay forgets them.
-- **Videos and voice notes you play:** a temporary file inside Relay's sandbox,
-  deleted when the player closes and again at every launch.
-- **Settings and the list of muted chats:** Relay's own preferences.
+## Private by design
 
-Relay locks with Touch ID (on by default) and locks again when the Mac sleeps,
-the screen locks or the screensaver starts. Notifications show only who wrote,
-not what, unless you turn previews on.
+- **Nothing readable on disk.** Messages, pictures and media live in memory only;
+  videos and voice notes play from memory. The pairing is kept in the Keychain,
+  sealed to a key in this Mac's Secure Enclave, so a backup or a copied disk can't
+  open it.
+- **Locked with Touch ID.** Relay is locked when it opens and locks again when the Mac
+  sleeps or the screen locks. While locked it shows nothing and sends no read receipts.
+- **Quiet notifications.** By default they say only "New message". (Banners are drawn by
+  macOS, so if you choose to show names or text, screen capture can see them.)
+- **Hidden from screen sharing.** Relay asks macOS to keep its windows out of
+  screenshots, recordings and shared screens.
+- **Talks only to Google.** The helper reaches only the three Google hosts Messages for
+  web uses, over HTTPS, inside the App Sandbox.
 
-## How it's built
+The details, and what no app can protect against, are in [SECURITY.md](SECURITY.md).
 
-- `App/`: the SwiftUI app (macOS 26). `RelayCore` holds the model, the helper
-  protocol and the Keychain; `Relay` holds the interface.
-- `helper/`: `relay-core`, a small Go program built on
-  [libgm](https://github.com/mautrix/gmessages) that speaks Google Messages'
-  web protocol. It runs inside the app's sandbox and talks to the app only over
-  its own stdin and stdout (`docs/PROTOCOL.md`). It can reach only the three
-  Google hosts Messages for web uses, over HTTPS; everything else, IP addresses
-  and proxies included, is refused (and named in Settings → Diagnostics).
-- `build-app.sh [--install]` builds both, signs the helper and then the app with
-  hardened runtime and the App Sandbox, verifies the signature, and with
-  `--install` copies it to /Applications.
+## Pairing
 
-Tests: `cd App && swift test` and `cd helper && go test ./...`.
-Look without a phone: `Relay.app/Contents/MacOS/Relay --demo` (made-up people).
-Check the installed build: `Relay.app/Contents/MacOS/Relay --self-test`.
+![Pairing](docs/screens/pairing.png)
 
-## Known limits
+1. Open Relay and choose **Show QR Code**.
+2. On your phone, open Google Messages, tap your profile picture, then **Device pairing**,
+   then **QR code scanner**, and scan the code.
 
-- libgm is unofficial and reverse-engineered. Google says use of its undocumented
-  APIs breaks its terms, so this carries some risk to the Google account.
-- libgm is AGPL-3.0, so this repository stays private.
-- Mute is kept on this Mac only; Google Messages for web has no mute to sync.
-- Archive and unarchive follow libgm's best guess and haven't been checked
-  against a real phone yet.
+Google is removing QR pairing in some countries. If your phone has no QR scanner, choose
+**Sign in with Google instead**: you sign in on Google's own page inside Relay, then tap
+the matching emoji on your phone.
+
+## Building
+
+Relay needs macOS 26 on Apple silicon, Xcode 26 (Swift 6.2) and Go 1.26 or newer.
+
+```bash
+./build-app.sh            # builds dist/Relay.app
+./build-app.sh --install  # also copies it to /Applications
+```
+
+By default the bundle is signed ad hoc, so it runs on the Mac that built it. To sign
+with your own certificate, set `RELAY_SIGNING_IDENTITY` (or put the identity in a
+`.signing-identity` file, which is git-ignored). The Keychain asks before a build
+signed differently may read an existing pairing.
+
+Checks:
+
+```bash
+swift test --package-path App                     # the app's logic
+go -C helper test -race ./...                     # the helper
+dist/Relay.app/Contents/MacOS/Relay --self-test   # sealing, sandbox, helper, playback
+dist/Relay.app/Contents/MacOS/Relay --demo        # made-up people, no phone needed
+```
+
+## How it's put together
+
+- `App/` is the SwiftUI app. `RelayCore` holds the state, the helper protocol and the
+  sealed Keychain store; `Relay` holds the interface.
+- `helper/` is `relay-core`, a small Go program around libgm. The app runs it inside
+  its own sandbox and talks to it over stdin and stdout only; see
+  [docs/PROTOCOL.md](docs/PROTOCOL.md).
+- `build-app.sh` builds both, signs the helper and then the app with the hardened
+  runtime and App Sandbox, and verifies the result.
+
+## The risks
+
+- **libgm is reverse-engineered.** Google can change Messages for web and break Relay
+  at any time.
+- **Google's terms.** Google forbids using its undocumented APIs. Using Relay could put
+  the Google account at risk, however unlikely; that is your call.
+- **Your employer's rules.** Relay keeps your messages off the disk and asks macOS to
+  keep its windows out of screenshots, but it can't make running it allowed. Check before
+  you install it on a work computer.
+
+## License
+
+Relay is free software under the [GNU Affero General Public License v3](LICENSE),
+the same license as libgm, which it is built on. Third-party licences are listed in
+[NOTICE.md](NOTICE.md).

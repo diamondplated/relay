@@ -79,6 +79,13 @@ enum SampleData {
             selected = id == "none" ? nil : id
         }
         model.loadSample(conversations, threads: ["c1": mayaThread, "c2": groupThread], selected: selected)
+        // The welcome screens, with a made-up code that pairs with nothing.
+        if CommandLine.arguments.contains("--demo-welcome") {
+            model.setPhaseForPreview(.signedOut)
+        }
+        if CommandLine.arguments.contains("--demo-qr") {
+            model.setPhaseForPreview(.scanning(code: "relay demo code: this pairs with nothing"))
+        }
         if CommandLine.arguments.contains("--demo-group") {
             model.loadSample([], threads: [:], selected: "c2")
             model.setTypingForPreview("c2")

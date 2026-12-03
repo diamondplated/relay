@@ -50,7 +50,8 @@ private struct GeneralSettings: View {
 
 private struct PrivacySettings: View {
     @Environment(LockController.self) private var lock
-    @AppStorage(Preferences.notificationPreviews) private var previews = false
+    @AppStorage(Preferences.notificationDetail) private var detail = NotificationDetail.none.rawValue
+    @AppStorage(Preferences.hideFromCapture) private var hideFromCapture = true
     @AppStorage(Preferences.lockWhenAway) private var lockWhenAway = true
     @State private var requireUnlock = true
 
@@ -70,19 +71,30 @@ private struct PrivacySettings: View {
                 Text("Turning the lock off asks for Touch ID or your password first.")
             }
             Section {
-                Toggle("Show message text in notifications", isOn: $previews)
+                Picker("Notifications show", selection: $detail) {
+                    Text("Only \u{201C}New message\u{201D}").tag(NotificationDetail.none.rawValue)
+                    Text("Who wrote").tag(NotificationDetail.sender.rawValue)
+                    Text("Who wrote and what").tag(NotificationDetail.full.rawValue)
+                }
             } footer: {
-                Text("Off: a notification says who wrote, not what. While Relay is locked, notifications never show who or what.")
+                Text("macOS keeps delivered notifications in its own database, which an administrator can read. While Relay is locked, notifications say only \u{201C}New message\u{201D} whatever this is set to.")
+            }
+            Section {
+                Toggle("Hide Relay's windows from screenshots and screen sharing", isOn: $hideFromCapture)
+            } footer: {
+                Text("Asks macOS to leave Relay out of screenshots, recordings and shared screens. Most capture tools honour it; macOS doesn't promise all will. Notification banners are drawn by macOS, not Relay, so this doesn't cover them.")
             }
             Section("What Relay keeps") {
                 LabeledContent("Pairing", value: KeychainSessionStore.sealsToThisMac ? "Keychain, sealed to this Mac" : "Keychain")
                 LabeledContent("Messages and pictures", value: "Memory only, gone on quit")
-                LabeledContent("Videos while playing", value: "Temporary file, deleted on close")
+                LabeledContent("Videos and voice notes", value: "Played from memory, never saved")
+                LabeledContent("Muted chats", value: KeychainSessionStore.sealsToThisMac ? "Keychain, sealed to this Mac" : "Keychain")
+                LabeledContent("Window snapshots", value: "Off")
                 LabeledContent("Network", value: "Google's servers only")
             }
         }
         .formStyle(.grouped)
-        .frame(height: 420)
+        .frame(height: 560)
         .onAppear { requireUnlock = lock.requireUnlock }
     }
 }
@@ -122,7 +134,7 @@ private struct AccountSettings: View {
         switch model.phase {
         case .ready: model.phoneResponding ? "Connected to your phone" : "Phone not responding"
         case .connecting: "Connecting…"
-        case .pairing: "Pairing…"
+        case .pairing, .scanning: "Pairing…"
         case .signedOut: "Not signed in"
         case .launching: "Starting…"
         }
