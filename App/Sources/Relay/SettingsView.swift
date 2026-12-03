@@ -89,6 +89,7 @@ private struct PrivacySettings: View {
                 LabeledContent("Messages and pictures", value: "Memory only, gone on quit")
                 LabeledContent("Videos and voice notes", value: "Played from memory, never saved")
                 LabeledContent("Muted chats", value: KeychainSessionStore.sealsToThisMac ? "Keychain, sealed to this Mac" : "Keychain")
+                LabeledContent("Google account email", value: KeychainSessionStore.sealsToThisMac ? "Keychain, sealed to this Mac" : "Keychain")
                 LabeledContent("Window snapshots", value: "Off")
                 LabeledContent("Network", value: "Google's servers only")
             }

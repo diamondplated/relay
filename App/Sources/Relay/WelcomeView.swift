@@ -8,6 +8,8 @@ import SwiftUI
 struct WelcomeView: View {
     @Environment(RelayModel.self) private var model
     @State private var signingIn = false
+    /// Which way the last sign-in went, so Try Again goes back the same way.
+    @State private var lastViaChrome = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,15 +26,23 @@ struct WelcomeView: View {
                     }
                     .frame(maxWidth: 420)
                 } else if case .pairing(let emoji) = model.phase {
-                    PairingStep(emoji: emoji) {
+                    PairingStep(emoji: emoji, account: model.signedInAs) {
                         SignInSession.reset()
                         Task { await model.cancelPairing() }
                     }
                     .frame(maxWidth: 420)
+                } else if model.browserHandoff != nil {
+                    ChromeStep(code: model.browserHandoff?.code ?? "", error: model.pairingError) {
+                        if let url = model.browserHandoff?.startURL { Chrome.open(url) }
+                    } onCancel: {
+                        model.cancelBrowserSignIn()
+                    }
+                    .frame(maxWidth: 440)
+                    .transition(.opacity)
                 } else if signingIn {
-                    GoogleSignInStep { cookies in
+                    GoogleSignInStep(hint: model.rememberedAccount) { cookies, account in
                         signingIn = false
-                        Task { await model.pair(cookies: cookies) }
+                        Task { await model.pair(cookies: cookies, account: account) }
                     } onBack: {
                         SignInSession.reset()
                         signingIn = false
@@ -52,8 +62,13 @@ struct WelcomeView: View {
         .animation(.smooth(duration: 0.3), value: signingIn)
         .onChange(of: model.phase) { _, phase in
             switch phase {
-            case .pairing:
+            case .pairing(let emoji):
                 signingIn = false
+                // The moment to look at the phone: say so even if Relay is behind other windows.
+                if emoji != nil {
+                    NSSound(named: "Glass")?.play()
+                    NSApp.requestUserAttention(.informationalRequest)
+                }
             case .scanning:
                 // QR pairing holds no Google sign-in, so none is kept beside it.
                 SignInSession.reset()
@@ -95,7 +110,12 @@ struct WelcomeView: View {
             }
 
             Button {
-                signingIn = true
+                if lastViaChrome && model.pairingError != nil && Chrome.isInstalled {
+                    Chrome.open(model.startBrowserSignIn())
+                } else {
+                    lastViaChrome = false
+                    signingIn = true
+                }
             } label: {
                 Label(model.pairingError == nil ? "Sign in with Google" : "Try Again",
                       systemImage: model.pairingError == nil ? "person.crop.circle" : "arrow.clockwise")
@@ -104,6 +124,16 @@ struct WelcomeView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.extraLarge)
             .keyboardShortcut(.defaultAction)
+
+            if Chrome.isInstalled {
+                Button("Use Chrome instead, so your passkey works") {
+                    lastViaChrome = true
+                    Chrome.open(model.startBrowserSignIn())
+                }
+                .buttonStyle(.link)
+                .font(.callout)
+                .padding(.top, Theme.gutter)
+            }
 
             Button("Pair with a QR code instead") {
                 Task { await model.pairWithQR() }
@@ -213,6 +243,7 @@ enum QRImage {
 
 private struct PairingStep: View {
     var emoji: String?
+    var account: String?
     var onCancel: () -> Void
     @State private var pulse = false
 
@@ -241,6 +272,12 @@ private struct PairingStep: View {
             }
             .padding(.bottom, Theme.gutter * 2)
 
+            if let account {
+                Label("Signed in as \(account)", systemImage: "person.crop.circle.badge.checkmark")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, Theme.unit + 2)
+            }
             Text(emoji == nil ? "Finding your phone…" : "Tap this emoji on your phone")
                 .font(.title2.weight(.semibold))
             Text(emoji == nil
@@ -273,5 +310,108 @@ struct AppMark: View {
                 .offset(y: size * 0.02)
         }
         .frame(width: size, height: size)
+    }
+}
+
+/// Google Chrome, where the Relay Sign-in extension runs.
+@MainActor
+enum Chrome {
+    static let bundleID = "com.google.Chrome"
+
+    static var isInstalled: Bool {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
+    }
+
+    static func open(_ url: URL) {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: configuration)
+    }
+
+    /// The extension's folder inside Relay, shown in Finder for adding to Chrome.
+    static var extensionFolder: URL? {
+        Bundle.main.resourceURL?.appendingPathComponent("Relay Sign-in for Chrome", isDirectory: true)
+    }
+}
+
+/// Waiting for Chrome: sign in there (passkeys work), then the extension's
+/// Send to Relay button hands the sign-in back, sealed to this attempt.
+private struct ChromeStep: View {
+    var code: String
+    var error: String?
+    var onOpenAgain: () -> Void
+    var onCancel: () -> Void
+    @State private var showingSetup = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Circle()
+                    .fill(Theme.accent.opacity(0.10))
+                    .frame(width: 120, height: 120)
+                Image(systemName: "person.badge.key.fill")
+                    .font(.system(size: 44, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+            }
+            .padding(.bottom, Theme.gutter * 2)
+
+            Text("Finish in Chrome")
+                .font(.title2.weight(.semibold))
+
+            VStack(alignment: .leading, spacing: Theme.gutter) {
+                StepRow(number: 1, title: "Sign in to Google in Chrome",
+                        detail: "Your passkey works there.")
+                StepRow(number: 2, title: "Click Send to Relay if it shows \(code)",
+                        detail: "Relay Sign-in shows it at the top of the Messages page, sealed so only this Relay can open it.")
+            }
+            .padding(.vertical, Theme.gutter * 2)
+
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(Theme.failed)
+                    .padding(.bottom, Theme.gutter)
+            }
+
+            HStack(spacing: Theme.gutter) {
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .controlSize(.large)
+                    .keyboardShortcut(.cancelAction)
+                Button("Open Chrome Again", action: onOpenAgain)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+            }
+
+            Button(showingSetup ? "Hide the extension setup" : "No Send to Relay button? Add the extension") {
+                withAnimation(.smooth(duration: 0.25)) { showingSetup.toggle() }
+            }
+            .buttonStyle(.link)
+            .font(.callout)
+            .padding(.top, Theme.gutter * 2)
+
+            if showingSetup {
+                VStack(spacing: Theme.unit + 4) {
+                    Text("Once, in Chrome: open chrome://extensions, turn on Developer mode, then drag the Relay Sign-in folder onto that page.")
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: Theme.gutter) {
+                        Button("Show the Extension in Finder") {
+                            if let folder = Chrome.extensionFolder {
+                                NSWorkspace.shared.activateFileViewerSelecting([folder])
+                            }
+                        }
+                        Button("Copy chrome://extensions") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString("chrome://extensions", forType: .string)
+                        }
+                    }
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(.top, Theme.unit + 4)
+                .transition(.opacity)
+            }
+        }
     }
 }

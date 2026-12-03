@@ -236,9 +236,11 @@ private final class ScriptedHelper: LineTransport, @unchecked Sendable {
     let lines: AsyncStream<Data>
     private let continuation: AsyncStream<Data>.Continuation
     private let sendsCodes: Bool
+    private let pairsGoogle: Bool
 
-    init(sendsCodes: Bool) {
+    init(sendsCodes: Bool, pairsGoogle: Bool = false) {
         self.sendsCodes = sendsCodes
+        self.pairsGoogle = pairsGoogle
         var continuation: AsyncStream<Data>.Continuation!
         lines = AsyncStream { continuation = $0 }
         self.continuation = continuation
@@ -249,6 +251,10 @@ private final class ScriptedHelper: LineTransport, @unchecked Sendable {
               let id = frame["id"] as? Int, let method = frame["method"] as? String else { return }
         let result = method == "start" ? #"{"state":"unpaired"}"# : "{}"
         continuation.yield(Data(#"{"id":\#(id),"result":\#(result)}"#.utf8))
+        if method == "pair.google" {
+            continuation.yield(Data((pairsGoogle ? #"{"event":"pair.done","data":{}}"#
+                : #"{"event":"pair.failed","data":{"code":"no_phone_found","message":"x"}}"#).utf8))
+        }
         if method == "pair.qr", sendsCodes {
             continuation.yield(Data(#"{"event":"pair.qr","data":{"url":"https://example.invalid/code"}}"#.utf8))
         }
@@ -303,5 +309,183 @@ private final class ScriptedHelper: LineTransport, @unchecked Sendable {
         for code in ["no_phone_found", "auth_expired", "pairing_failed", "internal", nil] as [String?] {
             #expect(!RelayModel.retryKeepsSignIn(code: code), "\(code ?? "nil")")
         }
+    }
+}
+
+@Suite struct GoogleAccountTests {
+    private func cookie(_ name: String, _ domain: String, secure: Bool = true, path: String = "/") -> HTTPCookie {
+        var props: [HTTPCookiePropertyKey: Any] = [.name: name, .value: "v-\(name)", .domain: domain, .path: path]
+        if secure { props[.secure] = "TRUE" }
+        return HTTPCookie(properties: props)!
+    }
+
+    @Test func theHeaderCarriesOnlyCookiesForThatHost() {
+        let header = GoogleAccount.cookieHeader([
+            cookie("SID", ".google.com"),
+            cookie("LSID", "accounts.google.com"),
+            cookie("OSID", "messages.google.com"),
+            cookie("PLAIN", ".google.com", secure: false),
+            cookie("EVIL", ".google.com.evil.example"),
+            cookie("ELSEWHERE", ".google.com", path: "/signin"),
+        ], for: GoogleAccount.listURL)
+        #expect(header.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.sorted()
+                == ["LSID=v-LSID", "PLAIN=v-PLAIN", "SID=v-SID"])
+    }
+
+    @Test func aPlusInTheEmailSurvives() {
+        let url = GoogleAccount.signInURL(hint: "pat+work@example.com")
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+        #expect(url.absoluteString.contains("Email=pat%2Bwork@example.com"))
+        #expect(items.first { $0.name == "Email" }?.value == "pat+work@example.com")
+        #expect(items.first { $0.name == "continue" }?.value == "https://messages.google.com/web/conversations")
+        #expect(!GoogleAccount.signInURL(hint: nil).absoluteString.contains("Email"))
+    }
+
+    @Test func theFirstAccountIsTheSignedInOne() {
+        let body = Data(#"["gaia.l.a.r",[["gaia.l.a",1,"Pat","pat@example.com","",1,1,0]]]"#.utf8)
+        #expect(GoogleAccount.parseList(body) == "pat@example.com")
+        #expect(GoogleAccount.parseList(Data(#"["gaia.l.a.r",[]]"#.utf8)) == nil)
+        #expect(GoogleAccount.parseList(Data("<html>".utf8)) == nil)
+    }
+}
+
+/// A store that remembers, as the Keychain would, without touching it.
+private final class RememberingStore: SessionStore, @unchecked Sendable {
+    var value: String?
+    init(_ value: String? = nil) { self.value = value }
+    func load() throws -> String? { value }
+    func save(_ session: String) throws { value = session }
+    func delete() throws { value = nil }
+}
+
+@Suite @MainActor struct RememberedAccountTests {
+    private func model(pairs: Bool, accounts: RememberingStore) async throws -> RelayModel {
+        let model = RelayModel(store: MemorySessionStore(), accountStore: accounts) {
+            ScriptedHelper(sendsCodes: false, pairsGoogle: pairs)
+        }
+        model.start()
+        for _ in 0..<200 where model.phase != .signedOut { try await Task.sleep(for: .milliseconds(5)) }
+        return model
+    }
+
+    @Test func aPairingRemembersTheAccount() async throws {
+        let accounts = RememberingStore()
+        let model = try await model(pairs: true, accounts: accounts)
+        await model.pair(cookies: ["SID": "x"], account: "pat@example.com")
+        for _ in 0..<200 where model.phase != .connecting { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(accounts.value == "pat@example.com")
+        #expect(model.rememberedAccount == "pat@example.com")
+    }
+
+    @Test func aFailedPairingRemembersNothing() async throws {
+        let accounts = RememberingStore()
+        let model = try await model(pairs: false, accounts: accounts)
+        await model.pair(cookies: ["SID": "x"], account: "wrong@example.com")
+        for _ in 0..<200 where model.phase != .signedOut { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(accounts.value == nil)
+        #expect(model.rememberedAccount == nil)
+    }
+
+    @Test func signingOutForgetsIt() async throws {
+        let accounts = RememberingStore("pat@example.com")
+        let model = try await model(pairs: true, accounts: accounts)
+        #expect(model.rememberedAccount == "pat@example.com")
+        await model.signOut()
+        #expect(accounts.value == nil)
+        #expect(model.rememberedAccount == nil)
+    }
+}
+
+@Suite struct BrowserHandoffTests {
+    /// Runs the extension's own `seal` under Node, the way Chrome would.
+    private func sealWithExtension(token: String, id: String, json: String) throws -> String? {
+        let path = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        let node = (path + ["/opt/homebrew/bin", "/usr/local/bin"]).map { $0 + "/node" }
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+        guard let node else { return nil }
+        let extensionDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("browser/chrome")
+        let script = """
+            globalThis.chrome = { runtime: { onMessage: { addListener() {} } } };
+            const { seal, code, unbase64url } = await import(process.argv[1] + "/background.js");
+            const [pub, id] = process.argv[2].split(".");
+            const box = await seal(unbase64url(pub), id, new TextEncoder().encode(process.argv[3]));
+            process.stdout.write(box + " " + await code(process.argv[2]));
+            """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: node)
+        process.arguments = ["--input-type=module", "-e", script, extensionDir.path, token, json]
+        let out = Pipe()
+        process.standardOutput = out
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    }
+
+    private func token(_ handoff: BrowserHandoff) -> String {
+        String(handoff.startURL.fragment!.dropFirst("relay=".count))
+    }
+
+    @Test func whatTheExtensionSealsOnlyThisHandoffOpens() throws {
+        let handoff = BrowserHandoff()
+        let json = #"{"id":"\#(handoff.id)","cookies":{"SAPISID":"s","OSID":"o"},"account":"pat@example.com"}"#
+        guard let output = try sealWithExtension(token: token(handoff), id: handoff.id, json: json) else {
+            Issue.record("node is needed to run the extension's sealing")
+            return
+        }
+        let box = String(output.split(separator: " ")[0])
+        // The banner in Chrome and Relay's step show the same four letters.
+        #expect(String(output.split(separator: " ")[1]) == handoff.code)
+        let url = URL(string: "relay://pair?id=\(handoff.id)&box=\(box)")!
+        let opened = try handoff.open(url)
+        #expect(opened.cookies == ["SAPISID": "s", "OSID": "o"])
+        #expect(opened.account == "pat@example.com")
+        #expect(!box.contains("SAPISID"))
+
+        // Another Relay's handoff, or this one's id on another box, opens nothing.
+        let stranger = BrowserHandoff()
+        #expect(throws: BrowserHandoff.Failure.unreadable) { try stranger.open(url) }
+        // Change one character well inside the sealed part (the last one can
+        // carry only padding bits).
+        var characters = Array(box)
+        let spot = characters.count - 30
+        characters[spot] = characters[spot] == "A" ? "B" : "A"
+        let tampered = String(characters)
+        #expect(throws: BrowserHandoff.Failure.unreadable) {
+            try handoff.open(URL(string: "relay://pair?id=\(handoff.id)&box=\(tampered)")!)
+        }
+    }
+
+    @Test func theStartAddressCarriesOnlyThePublicKey() {
+        let handoff = BrowserHandoff()
+        let url = handoff.startURL
+        #expect(url.host() == "messages.google.com")
+        #expect(url.query == nil)
+        #expect(token(handoff).range(of: #"^[A-Za-z0-9_-]{87}\.[A-Za-z0-9_-]{22}$"#, options: .regularExpression) != nil)
+    }
+}
+
+@Suite @MainActor struct BrowserSignInTests {
+    @Test func aLinkWithNothingWaitingIsIgnored() async {
+        let model = RelayModel(store: MemorySessionStore()) { ScriptedHelper(sendsCodes: false) }
+        await model.receiveBrowserSignIn(URL(string: "relay://pair?id=x&box=a.b.c")!)
+        #expect(model.pairingError == nil)
+        #expect(model.browserHandoff == nil)
+    }
+
+    @Test func junkIsRefusedAndTheWaitGoesOn() async {
+        let model = RelayModel(store: MemorySessionStore()) { ScriptedHelper(sendsCodes: false) }
+        let start = model.startBrowserSignIn()
+        #expect(start.host() == "messages.google.com")
+        let id = model.browserHandoff!.id
+        #expect(await model.receiveBrowserSignIn(URL(string: "relay://pair?id=other&box=a.b.c")!) == false)
+        #expect(model.pairingError?.contains("couldn't read") == true)
+        #expect(await model.receiveBrowserSignIn(URL(string: "relay://pair?id=\(id)&box=a.b.c")!) == false)
+        #expect(model.pairingError?.contains("couldn't read") == true)
+        #expect(model.browserHandoff?.id == id)
+        model.cancelBrowserSignIn()
+        #expect(model.browserHandoff == nil)
     }
 }
