@@ -101,10 +101,10 @@ struct StatusBanner: View {
             }
         }
         .sheet(isPresented: $showingSignIn) {
-            GoogleSignInSheet { cookies in
+            GoogleSignInSheet(hint: model.rememberedAccount) { cookies, account in
                 showingSignIn = false
                 SignInSession.reset()
-                Task { await model.refreshGoogleSignIn(cookies: cookies) }
+                Task { await model.refreshGoogleSignIn(cookies: cookies, account: account) }
             } onCancel: {
                 showingSignIn = false
                 SignInSession.reset()

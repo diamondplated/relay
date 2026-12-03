@@ -236,9 +236,11 @@ private final class ScriptedHelper: LineTransport, @unchecked Sendable {
     let lines: AsyncStream<Data>
     private let continuation: AsyncStream<Data>.Continuation
     private let sendsCodes: Bool
+    private let pairsGoogle: Bool
 
-    init(sendsCodes: Bool) {
+    init(sendsCodes: Bool, pairsGoogle: Bool = false) {
         self.sendsCodes = sendsCodes
+        self.pairsGoogle = pairsGoogle
         var continuation: AsyncStream<Data>.Continuation!
         lines = AsyncStream { continuation = $0 }
         self.continuation = continuation
@@ -249,6 +251,10 @@ private final class ScriptedHelper: LineTransport, @unchecked Sendable {
               let id = frame["id"] as? Int, let method = frame["method"] as? String else { return }
         let result = method == "start" ? #"{"state":"unpaired"}"# : "{}"
         continuation.yield(Data(#"{"id":\#(id),"result":\#(result)}"#.utf8))
+        if method == "pair.google" {
+            continuation.yield(Data((pairsGoogle ? #"{"event":"pair.done","data":{}}"#
+                : #"{"event":"pair.failed","data":{"code":"no_phone_found","message":"x"}}"#).utf8))
+        }
         if method == "pair.qr", sendsCodes {
             continuation.yield(Data(#"{"event":"pair.qr","data":{"url":"https://example.invalid/code"}}"#.utf8))
         }
@@ -303,5 +309,79 @@ private final class ScriptedHelper: LineTransport, @unchecked Sendable {
         for code in ["no_phone_found", "auth_expired", "pairing_failed", "internal", nil] as [String?] {
             #expect(!RelayModel.retryKeepsSignIn(code: code), "\(code ?? "nil")")
         }
+    }
+}
+
+@Suite struct GoogleAccountTests {
+    private func cookie(_ name: String, _ domain: String, secure: Bool = true) -> HTTPCookie {
+        var props: [HTTPCookiePropertyKey: Any] = [.name: name, .value: "v-\(name)", .domain: domain, .path: "/"]
+        if secure { props[.secure] = "TRUE" }
+        return HTTPCookie(properties: props)!
+    }
+
+    @Test func theHeaderCarriesOnlyCookiesForThatHost() {
+        let header = GoogleAccount.cookieHeader([
+            cookie("SID", ".google.com"),
+            cookie("LSID", "accounts.google.com"),
+            cookie("OSID", "messages.google.com"),
+            cookie("PLAIN", ".google.com", secure: false),
+            cookie("EVIL", ".google.com.evil.example"),
+        ], for: GoogleAccount.listURL)
+        #expect(header.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.sorted()
+                == ["LSID=v-LSID", "SID=v-SID"])
+    }
+
+    @Test func theFirstAccountIsTheSignedInOne() {
+        let body = Data(#"["gaia.l.a.r",[["gaia.l.a",1,"Pat","pat@example.com","",1,1,0]]]"#.utf8)
+        #expect(GoogleAccount.parseList(body) == "pat@example.com")
+        #expect(GoogleAccount.parseList(Data(#"["gaia.l.a.r",[]]"#.utf8)) == nil)
+        #expect(GoogleAccount.parseList(Data("<html>".utf8)) == nil)
+    }
+}
+
+/// A store that remembers, as the Keychain would, without touching it.
+private final class RememberingStore: SessionStore, @unchecked Sendable {
+    var value: String?
+    init(_ value: String? = nil) { self.value = value }
+    func load() throws -> String? { value }
+    func save(_ session: String) throws { value = session }
+    func delete() throws { value = nil }
+}
+
+@Suite @MainActor struct RememberedAccountTests {
+    private func model(pairs: Bool, accounts: RememberingStore) async throws -> RelayModel {
+        let model = RelayModel(store: MemorySessionStore(), accountStore: accounts) {
+            ScriptedHelper(sendsCodes: false, pairsGoogle: pairs)
+        }
+        model.start()
+        for _ in 0..<200 where model.phase != .signedOut { try await Task.sleep(for: .milliseconds(5)) }
+        return model
+    }
+
+    @Test func aPairingRemembersTheAccount() async throws {
+        let accounts = RememberingStore()
+        let model = try await model(pairs: true, accounts: accounts)
+        await model.pair(cookies: ["SID": "x"], account: "pat@example.com")
+        for _ in 0..<200 where model.phase != .connecting { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(accounts.value == "pat@example.com")
+        #expect(model.rememberedAccount == "pat@example.com")
+    }
+
+    @Test func aFailedPairingRemembersNothing() async throws {
+        let accounts = RememberingStore()
+        let model = try await model(pairs: false, accounts: accounts)
+        await model.pair(cookies: ["SID": "x"], account: "wrong@example.com")
+        for _ in 0..<200 where model.phase != .signedOut { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(accounts.value == nil)
+        #expect(model.rememberedAccount == nil)
+    }
+
+    @Test func signingOutForgetsIt() async throws {
+        let accounts = RememberingStore("pat@example.com")
+        let model = try await model(pairs: true, accounts: accounts)
+        #expect(model.rememberedAccount == "pat@example.com")
+        await model.signOut()
+        #expect(accounts.value == nil)
+        #expect(model.rememberedAccount == nil)
     }
 }

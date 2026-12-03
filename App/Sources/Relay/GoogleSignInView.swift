@@ -1,3 +1,4 @@
+import RelayCore
 import SwiftUI
 import WebKit
 
@@ -19,7 +20,8 @@ enum SignInSession {
 /// Google's sign-in as a step inside the welcome screen: a slim bar that says
 /// where the page comes from, and Google's page in a card under it.
 struct GoogleSignInStep: View {
-    var onCookies: ([String: String]) -> Void
+    var hint: String?
+    var onCookies: ([String: String], String?) -> Void
     var onBack: () -> Void
     @State private var loadError: String?
     @State private var loading = true
@@ -46,7 +48,7 @@ struct GoogleSignInStep: View {
             }
             .padding(.bottom, Theme.avatarGap + 2)
             ZStack {
-                GoogleSignInWebView(onCookies: onCookies,
+                GoogleSignInWebView(hint: hint, onCookies: onCookies,
                                     onError: { loadError = $0 },
                                     onLoading: { loading = $0 })
                 if let loadError {
@@ -79,7 +81,8 @@ struct GoogleSignInStep: View {
 /// they are handed to the helper (and from there into the Keychain session).
 /// Used when Google asks for a fresh sign-in on a pairing that is still good.
 struct GoogleSignInSheet: View {
-    var onCookies: ([String: String]) -> Void
+    var hint: String?
+    var onCookies: ([String: String], String?) -> Void
     var onCancel: () -> Void
     @State private var loadError: String?
     @State private var loading = true
@@ -104,7 +107,7 @@ struct GoogleSignInSheet: View {
             .padding(.vertical, Theme.avatarGap + 2)
             Divider()
             ZStack {
-                GoogleSignInWebView(onCookies: onCookies,
+                GoogleSignInWebView(hint: hint, onCookies: onCookies,
                                     onError: { loadError = $0 },
                                     onLoading: { loading = $0 })
                 if let loadError {
@@ -119,7 +122,8 @@ struct GoogleSignInSheet: View {
 }
 
 struct GoogleSignInWebView: NSViewRepresentable {
-    var onCookies: ([String: String]) -> Void
+    var hint: String?
+    var onCookies: ([String: String], String?) -> Void
     var onError: (String) -> Void
     var onLoading: (Bool) -> Void
 
@@ -134,8 +138,26 @@ struct GoogleSignInWebView: NSViewRepresentable {
           try { if (navigator.credentials) { navigator.credentials.get = refuse; navigator.credentials.create = refuse; } } catch (e) {}
         })();
         """
-    private static let start = URL(string:
-        "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmessages.google.com%2Fweb%2Fconversations")!
+    /// Google's sign-in, coming back to Messages for web; with the remembered
+    /// account filled in, so only the password or the phone tap is left.
+    static func start(hint: String?) -> URL {
+        var parts = URLComponents(string: "https://accounts.google.com/ServiceLogin")!
+        parts.queryItems = [URLQueryItem(name: "continue", value: "https://messages.google.com/web/conversations")]
+        if let hint, !hint.isEmpty {
+            parts.queryItems! += [URLQueryItem(name: "Email", value: hint), URLQueryItem(name: "login_hint", value: hint)]
+        }
+        return parts.url!
+    }
+
+    /// Google's footer (language, help, privacy, terms) is noise in a step this
+    /// small; the page's own sign-in controls are left alone.
+    private static let tidy = """
+        (() => {
+          const style = document.createElement("style");
+          style.textContent = "footer { display: none !important; }";
+          (document.head || document.documentElement).appendChild(style);
+        })();
+        """
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -151,12 +173,14 @@ struct GoogleSignInWebView: NSViewRepresentable {
         // the password instead.
         config.userContentController.addUserScript(WKUserScript(
             source: Self.noPasskeys, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        config.userContentController.addUserScript(WKUserScript(
+            source: Self.tidy, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = Self.userAgent
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         context.coordinator.webView = webView
-        webView.load(URLRequest(url: Self.start))
+        webView.load(URLRequest(url: Self.start(hint: hint)))
         return webView
     }
 
@@ -275,7 +299,13 @@ struct GoogleSignInWebView: NSViewRepresentable {
                 byName[cookie.name] = cookie.value
             }
             webView?.stopLoading()
-            parent.onCookies(byName)
+            // Ask Google whose sign-in this is, so the next step can say so and
+            // the next sign-in can start from it. A few seconds at most.
+            Task { @MainActor in
+                let account = await GoogleAccount.email(cookies: cookies)
+                guard !self.closed else { return }
+                self.parent.onCookies(byName, account)
+            }
         }
     }
 }

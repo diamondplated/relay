@@ -24,15 +24,15 @@ struct WelcomeView: View {
                     }
                     .frame(maxWidth: 420)
                 } else if case .pairing(let emoji) = model.phase {
-                    PairingStep(emoji: emoji) {
+                    PairingStep(emoji: emoji, account: model.signedInAs) {
                         SignInSession.reset()
                         Task { await model.cancelPairing() }
                     }
                     .frame(maxWidth: 420)
                 } else if signingIn {
-                    GoogleSignInStep { cookies in
+                    GoogleSignInStep(hint: model.rememberedAccount) { cookies, account in
                         signingIn = false
-                        Task { await model.pair(cookies: cookies) }
+                        Task { await model.pair(cookies: cookies, account: account) }
                     } onBack: {
                         SignInSession.reset()
                         signingIn = false
@@ -52,8 +52,13 @@ struct WelcomeView: View {
         .animation(.smooth(duration: 0.3), value: signingIn)
         .onChange(of: model.phase) { _, phase in
             switch phase {
-            case .pairing:
+            case .pairing(let emoji):
                 signingIn = false
+                // The moment to look at the phone: say so even if Relay is behind other windows.
+                if emoji != nil {
+                    NSSound(named: "Glass")?.play()
+                    NSApp.requestUserAttention(.informationalRequest)
+                }
             case .scanning:
                 // QR pairing holds no Google sign-in, so none is kept beside it.
                 SignInSession.reset()
@@ -213,6 +218,7 @@ enum QRImage {
 
 private struct PairingStep: View {
     var emoji: String?
+    var account: String?
     var onCancel: () -> Void
     @State private var pulse = false
 
@@ -241,6 +247,12 @@ private struct PairingStep: View {
             }
             .padding(.bottom, Theme.gutter * 2)
 
+            if let account {
+                Label("Signed in as \(account)", systemImage: "person.crop.circle.badge.checkmark")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, Theme.unit + 2)
+            }
             Text(emoji == nil ? "Finding your phone…" : "Tap this emoji on your phone")
                 .font(.title2.weight(.semibold))
             Text(emoji == nil

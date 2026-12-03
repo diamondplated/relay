@@ -61,6 +61,11 @@ public final class RelayModel {
     /// sign-in can fix (the phone timed out, the wrong emoji was tapped).
     /// Otherwise (wrong account, sign-in rejected) the sign-in should be dropped.
     public private(set) var retryKeepsSignIn = false
+    /// The Google account the current sign-in belongs to, when Google said.
+    public private(set) var signedInAs: String?
+    /// The account of the last successful pairing, sealed in the Keychain, so a
+    /// later sign-in can skip typing the email.
+    public private(set) var rememberedAccount: String?
 
     nonisolated static func retryKeepsSignIn(code: String?) -> Bool {
         ["incorrect_emoji", "pairing_cancelled", "pairing_timeout", "phone_not_responding"].contains(code ?? "")
@@ -120,6 +125,7 @@ public final class RelayModel {
 
     private let store: SessionStore
     private let mutedStore: SessionStore
+    private let accountStore: SessionStore
     private let makeTransport: () throws -> LineTransport
     private var connection: HelperConnection?
     private var eventTask: Task<Void, Never>?
@@ -148,11 +154,21 @@ public final class RelayModel {
     private var stopping = false
 
     public init(store: SessionStore, mutedStore: SessionStore = MemorySessionStore(),
+                accountStore: SessionStore = MemorySessionStore(),
                 makeTransport: @escaping () throws -> LineTransport) {
         self.store = store
         self.mutedStore = mutedStore
+        self.accountStore = accountStore
         self.makeTransport = makeTransport
         mutedIDs = loadMuted()
+        rememberedAccount = (try? accountStore.load()).flatMap { $0 }.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Keeps the account for next time, only where it can be sealed.
+    private func rememberAccount(_ account: String?) {
+        guard let account, !account.isEmpty else { return }
+        rememberedAccount = account
+        if accountStore.persists { try? accountStore.save(account) }
     }
 
     // MARK: - Lifecycle
@@ -299,6 +315,7 @@ public final class RelayModel {
 
         case "pair.done":
             pairingError = nil
+            rememberAccount(signedInAs)
             phase = .connecting
 
         case "pair.failed":
@@ -359,9 +376,10 @@ public final class RelayModel {
 
     /// Google sign-in finished in the app's private web view; hand the cookies
     /// to the helper and start the emoji confirmation.
-    public func pair(cookies: [String: String]) async {
+    public func pair(cookies: [String: String], account: String? = nil) async {
         pairingError = nil
         retryKeepsSignIn = false
+        signedInAs = account
         phase = .pairing(emoji: nil)
         struct Params: Encodable { var cookies: [String: String] }
         do {
@@ -430,11 +448,12 @@ public final class RelayModel {
     }
 
     /// Google sign-in again after `auth_expired`: the pairing survives.
-    public func refreshGoogleSignIn(cookies: [String: String]) async {
+    public func refreshGoogleSignIn(cookies: [String: String], account: String? = nil) async {
         struct Params: Encodable { var cookies: [String: String] }
         do {
             try await helper().call("cookies.update", params: Params(cookies: cookies))
             needsGoogleSignIn = false
+            rememberAccount(account)
         } catch {
             lastError = error.localizedDescription
         }
@@ -450,6 +469,9 @@ public final class RelayModel {
         }
         try? store.delete()
         try? mutedStore.delete()
+        try? accountStore.delete()
+        rememberedAccount = nil
+        signedInAs = nil
         mutedIDs.removeAll()
         resetAccountState()
         phase = .signedOut

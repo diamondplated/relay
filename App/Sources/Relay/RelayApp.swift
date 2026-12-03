@@ -39,7 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     override init() {
         let demo = CommandLine.arguments.contains("--demo")
         model = RelayModel(store: demo ? MemorySessionStore() : KeychainSessionStore(),
-                           mutedStore: demo ? MemorySessionStore() : KeychainSessionStore(account: "muted-conversations")) {
+                           mutedStore: demo ? MemorySessionStore() : KeychainSessionStore(account: "muted-conversations"),
+                           accountStore: demo ? MemorySessionStore() : KeychainSessionStore(account: "google-account")) {
             try ProcessTransport(executable: AppDelegate.helperURL()) { line in
                 Task { @MainActor in AppDelegate.shared?.model.appendLog(line) }
             }
