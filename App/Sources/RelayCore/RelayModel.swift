@@ -62,7 +62,7 @@ public final class RelayModel {
     /// Otherwise (wrong account, sign-in rejected) the sign-in should be dropped.
     public private(set) var retryKeepsSignIn = false
 
-    static func retryKeepsSignIn(code: String?) -> Bool {
+    nonisolated static func retryKeepsSignIn(code: String?) -> Bool {
         ["incorrect_emoji", "pairing_cancelled", "pairing_timeout", "phone_not_responding"].contains(code ?? "")
     }
     public private(set) var lastError: String?
