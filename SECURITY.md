@@ -39,8 +39,8 @@ by Google Messages' own web protocol.
 
 - **App Sandbox and hardened runtime.** The helper inherits the app's sandbox and can't
   reach files outside it. Entitlements: outgoing network, and files you pick yourself.
-- **Lock.** Touch ID or your password, on by default, again after sleep, screen lock or
-  screensaver. While locked nothing is drawn, read receipts aren't sent, menu actions and
+- **Lock.** Touch ID or your password, on by default once a phone is paired, again
+  after sleep, screen lock or screensaver. While locked nothing is drawn, read receipts aren't sent, menu actions and
   Settings are unavailable, and delivered notifications are removed. Turning the lock off
   needs Touch ID or your password first.
 - **Notifications.** By default they say only "New message". macOS stores delivered

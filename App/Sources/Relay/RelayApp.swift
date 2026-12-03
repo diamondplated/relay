@@ -46,6 +46,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         super.init()
         AppDelegate.shared = self
+        let session = KeychainSessionStore()
+        lock.hasAccount = { [weak self] in
+            guard let self else { return false }
+            // Paired now, or a pairing saved from before (checked without opening it).
+            switch model.phase {
+            case .ready, .connecting: return true
+            case .signedOut, .scanning, .pairing: return false
+            case .launching: return session.exists()
+            }
+        }
         lock.onChange = { [weak self] locked in
             guard let self else { return }
             model.isLocked = locked

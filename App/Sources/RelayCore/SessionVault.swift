@@ -24,6 +24,8 @@ public protocol SessionStore: Sendable {
 
 extension SessionStore {
     public var persists: Bool { true }
+    /// Whether something is saved, without reading it.
+    public func exists() -> Bool { ((try? load()) ?? nil) != nil }
 }
 
 public struct KeychainSessionStore: SessionStore {
@@ -74,6 +76,14 @@ public struct KeychainSessionStore: SessionStore {
         default:
             throw VaultError.keychain(status)
         }
+    }
+
+    /// Asks the Keychain whether the item is there without opening it.
+    public func exists() -> Bool {
+        var query = baseQuery
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
     }
 
     public func save(_ session: String) throws {

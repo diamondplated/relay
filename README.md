@@ -1,7 +1,23 @@
+<p align="center"><img src="docs/social-preview.png" alt="Relay: Google Messages on your Mac. Nothing readable ever touches the disk." width="720"></p>
+
+<p align="center">
+  <a href="https://github.com/diamondplated/relay/actions/workflows/ci.yml"><img src="https://github.com/diamondplated/relay/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/macOS-26%2B-black" alt="macOS 26 or later">
+</p>
+
 # Relay
 
 Text from your Android phone on your Mac. Relay is a native macOS app for
 Google Messages, built to be safe to use on a computer someone else looks after.
+
+| | |
+|---|---|
+| **On disk** | Nothing readable. Messages, media and contacts stay in memory; the pairing is sealed to this Mac's Secure Enclave |
+| **On screen** | Touch ID lock once paired, again after sleep; windows left out of screenshots and screen sharing |
+| **In notifications** | "New message", nothing more, unless you choose otherwise |
+| **On the network** | Three Google hosts over HTTPS, from inside the App Sandbox |
+| **Pairing** | A QR code from your phone; no Google password needed |
 
 ![A conversation](docs/screens/conversation.png)
 
@@ -24,8 +40,9 @@ library. See [the risks](#the-risks) before you use it.
   videos and voice notes play from memory. The pairing is kept in the Keychain,
   sealed to a key in this Mac's Secure Enclave, so a backup or a copied disk can't
   open it.
-- **Locked with Touch ID.** Relay is locked when it opens and locks again when the Mac
-  sleeps or the screen locks. While locked it shows nothing and sends no read receipts.
+- **Locked with Touch ID.** Once a phone is paired, Relay is locked when it opens and
+  locks again when the Mac sleeps or the screen locks. While locked it shows nothing and
+  sends no read receipts. (Before pairing there's nothing to protect, so it doesn't ask.)
 - **Quiet notifications.** By default they say only "New message". (Banners are drawn by
   macOS, so if you choose to show names or text, screen capture can see them.)
 - **Hidden from screen sharing.** Relay asks macOS to keep its windows out of
